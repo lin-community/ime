@@ -1,4 +1,4 @@
-# ime-core
+# ime
 
 English | [简体中文](README.zh-CN.md)
 
@@ -8,7 +8,7 @@ Zero-dependency pure-Lin IME (Input Method Editor) composition core for desktop,
 
 ```toml
 [dependencies]
-"lin-community/ime-core" = "0.1.0"
+"lin-community/ime" = "0.1.0"
 ```
 
 Requires Lin `>=0.22.0`.
@@ -32,14 +32,14 @@ Requires Lin `>=0.22.0`.
 ## Quick Example
 
 ```lin
-import ime_core
+import ime
 
-var eng = ime_core.ImeEngine.New()
-var bridge = ime_core.MockImeHostBridge.New()
+var eng = ime.ImeEngine.New()
+var bridge = ime.MockImeHostBridge.New()
 try eng.Enable(var bridge)
-try eng.SyncCursorRect(var bridge, ime_core.ImeCursorRect.New(120 as I32, 40 as I32, 2 as I32, 18 as I32))
+try eng.SyncCursorRect(var bridge, ime.ImeCursorRect.New(120 as I32, 40 as I32, 2 as I32, 18 as I32))
 let _ = try eng.UpdatePreedit("中文", 0, 6)
-let preview = try ime_core.SplicePreedit("前缀🚀后缀", 6, 10, eng.Preedit())
+let preview = try ime.SplicePreedit("前缀🚀后缀", 6, 10, eng.Preedit())
 ```
 
 ## License

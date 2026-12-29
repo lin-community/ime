@@ -1,4 +1,4 @@
-//! Typed error definitions for `ime-core`.
+//! Typed error definitions for `ime`.
 
 /// Error categories returned by IME composition, host bridge, and splicing operations.
 pub enum ImeErrorKind {
@@ -66,7 +66,7 @@ def ImeErrorKind {
 	}
 }
 
-/// Structured error returned by fallible `ime-core` operations.
+/// Structured error returned by fallible `ime` operations.
 pub struct ImeError {
 	pub kind: ImeErrorKind
 	pub message: String
