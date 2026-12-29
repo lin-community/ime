@@ -8,10 +8,10 @@ Zero-dependency pure-Lin IME (Input Method Editor) composition core for desktop,
 
 ```toml
 [dependencies]
-"lin-community/ime" = "0.1.0"
+"lin-community/ime" = ">=0.1.2"
 ```
 
-Requires Lin `>=0.22.0`.
+Requires Lin `>=0.22.0-rc.1`.
 
 ## Features
 
@@ -41,6 +41,14 @@ try eng.SyncCursorRect(var bridge, ime.ImeCursorRect.New(120 as I32, 40 as I32, 
 let _ = try eng.UpdatePreedit("中文", 0, 6)
 let preview = try ime.SplicePreedit("前缀🚀后缀", 6, 10, eng.Preedit())
 ```
+
+## Benchmarks
+
+Verified on `Lin 0.22.0-rc.1` (`aarch64-macos`, `lin bench --opt speed --samples 5 --time 200ms`):
+
+| Benchmark | `0.1.1` Baseline | `0.1.2` Optimized | Speedup | Memory / Allocs (`0.1.1` -> `0.1.2`) |
+| --- | --- | --- | --- | --- |
+| `BenchImePreeditUpdateCommit` | `2.2 us` | `959.6 ns` | **2.29×** | `219 B / 5a` -> `131 B / 2a` |
 
 ## License
 

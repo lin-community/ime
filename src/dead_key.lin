@@ -1,5 +1,7 @@
 //! Dead-key composition table (diacritic + base character -> composed UTF-8 glyph).
 
+const DEFAULT_DEAD_KEY_COUNT: I64 = 62
+
 /// Mapping rule for a dead-key sequence (`accent` + `base` -> `composed`).
 pub struct DeadKeyRule {
 	pub accent: String
@@ -10,91 +12,296 @@ pub struct DeadKeyRule {
 /// Deterministic dead-key composer supporting built-in Latin accents and custom rules.
 pub struct DeadKeyTable {
 	rules: List[DeadKeyRule]
+	useDefault: Bool = false
+}
+
+fun ComposeDefaultDeadKey(accent: String, base: String) -> ?String {
+	if base.Len() == 0 {
+		return .None
+	}
+	if accent == "´" {
+		if base == "a" {
+			return .Some("á")
+		}
+		if base == "e" {
+			return .Some("é")
+		}
+		if base == "i" {
+			return .Some("í")
+		}
+		if base == "o" {
+			return .Some("ó")
+		}
+		if base == "u" {
+			return .Some("ú")
+		}
+		if base == "y" {
+			return .Some("ý")
+		}
+		if base == "A" {
+			return .Some("Á")
+		}
+		if base == "E" {
+			return .Some("É")
+		}
+		if base == "I" {
+			return .Some("Í")
+		}
+		if base == "O" {
+			return .Some("Ó")
+		}
+		if base == "U" {
+			return .Some("Ú")
+		}
+		if base == "Y" {
+			return .Some("Ý")
+		}
+		if base == " " || base == "´" {
+			return .Some("´")
+		}
+		return .None
+	}
+	if accent == "`" {
+		if base == "a" {
+			return .Some("à")
+		}
+		if base == "e" {
+			return .Some("è")
+		}
+		if base == "i" {
+			return .Some("ì")
+		}
+		if base == "o" {
+			return .Some("ò")
+		}
+		if base == "u" {
+			return .Some("ù")
+		}
+		if base == "A" {
+			return .Some("À")
+		}
+		if base == "E" {
+			return .Some("È")
+		}
+		if base == "I" {
+			return .Some("Ì")
+		}
+		if base == "O" {
+			return .Some("Ò")
+		}
+		if base == "U" {
+			return .Some("Ù")
+		}
+		if base == " " || base == "`" {
+			return .Some("`")
+		}
+		return .None
+	}
+	if accent == "^" {
+		if base == "a" {
+			return .Some("â")
+		}
+		if base == "e" {
+			return .Some("ê")
+		}
+		if base == "i" {
+			return .Some("î")
+		}
+		if base == "o" {
+			return .Some("ô")
+		}
+		if base == "u" {
+			return .Some("û")
+		}
+		if base == "A" {
+			return .Some("Â")
+		}
+		if base == "E" {
+			return .Some("Ê")
+		}
+		if base == "I" {
+			return .Some("Î")
+		}
+		if base == "O" {
+			return .Some("Ô")
+		}
+		if base == "U" {
+			return .Some("Û")
+		}
+		if base == " " || base == "^" {
+			return .Some("^")
+		}
+		return .None
+	}
+	if accent == "~" {
+		if base == "a" {
+			return .Some("ã")
+		}
+		if base == "n" {
+			return .Some("ñ")
+		}
+		if base == "o" {
+			return .Some("õ")
+		}
+		if base == "A" {
+			return .Some("Ã")
+		}
+		if base == "N" {
+			return .Some("Ñ")
+		}
+		if base == "O" {
+			return .Some("Õ")
+		}
+		if base == " " || base == "~" {
+			return .Some("~")
+		}
+		return .None
+	}
+	if accent == "¨" {
+		if base == "a" {
+			return .Some("ä")
+		}
+		if base == "e" {
+			return .Some("ë")
+		}
+		if base == "i" {
+			return .Some("ï")
+		}
+		if base == "o" {
+			return .Some("ö")
+		}
+		if base == "u" {
+			return .Some("ü")
+		}
+		if base == "y" {
+			return .Some("ÿ")
+		}
+		if base == "A" {
+			return .Some("Ä")
+		}
+		if base == "E" {
+			return .Some("Ë")
+		}
+		if base == "I" {
+			return .Some("Ï")
+		}
+		if base == "O" {
+			return .Some("Ö")
+		}
+		if base == "U" {
+			return .Some("Ü")
+		}
+		if base == " " || base == "¨" {
+			return .Some("¨")
+		}
+		return .None
+	}
+	if accent == "¸" {
+		if base == "c" {
+			return .Some("ç")
+		}
+		if base == "C" {
+			return .Some("Ç")
+		}
+		if base == " " {
+			return .Some("¸")
+		}
+		return .None
+	}
+	.None
+}
+
+fun PushDefaultDeadKeyRules(out: List[DeadKeyRule]) {
+	// Acute (´)
+	out.Push(DeadKeyRule{ accent: "´"; base: "a"; composed: "á" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "e"; composed: "é" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "i"; composed: "í" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "o"; composed: "ó" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "u"; composed: "ú" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "y"; composed: "ý" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "A"; composed: "Á" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "E"; composed: "É" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "I"; composed: "Í" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "O"; composed: "Ó" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "U"; composed: "Ú" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "Y"; composed: "Ý" })
+	out.Push(DeadKeyRule{ accent: "´"; base: " "; composed: "´" })
+	out.Push(DeadKeyRule{ accent: "´"; base: "´"; composed: "´" })
+	// Grave (`)
+	out.Push(DeadKeyRule{ accent: "`"; base: "a"; composed: "à" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "e"; composed: "è" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "i"; composed: "ì" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "o"; composed: "ò" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "u"; composed: "ù" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "A"; composed: "À" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "E"; composed: "È" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "I"; composed: "Ì" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "O"; composed: "Ò" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "U"; composed: "Ù" })
+	out.Push(DeadKeyRule{ accent: "`"; base: " "; composed: "`" })
+	out.Push(DeadKeyRule{ accent: "`"; base: "`"; composed: "`" })
+	// Circumflex (^)
+	out.Push(DeadKeyRule{ accent: "^"; base: "a"; composed: "â" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "e"; composed: "ê" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "i"; composed: "î" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "o"; composed: "ô" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "u"; composed: "û" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "A"; composed: "Â" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "E"; composed: "Ê" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "I"; composed: "Î" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "O"; composed: "Ô" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "U"; composed: "Û" })
+	out.Push(DeadKeyRule{ accent: "^"; base: " "; composed: "^" })
+	out.Push(DeadKeyRule{ accent: "^"; base: "^"; composed: "^" })
+	// Tilde (~)
+	out.Push(DeadKeyRule{ accent: "~"; base: "a"; composed: "ã" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "n"; composed: "ñ" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "o"; composed: "õ" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "A"; composed: "Ã" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "N"; composed: "Ñ" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "O"; composed: "Õ" })
+	out.Push(DeadKeyRule{ accent: "~"; base: " "; composed: "~" })
+	out.Push(DeadKeyRule{ accent: "~"; base: "~"; composed: "~" })
+	// Diaeresis (¨)
+	out.Push(DeadKeyRule{ accent: "¨"; base: "a"; composed: "ä" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "e"; composed: "ë" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "i"; composed: "ï" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "o"; composed: "ö" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "u"; composed: "ü" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "y"; composed: "ÿ" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "A"; composed: "Ä" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "E"; composed: "Ë" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "I"; composed: "Ï" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "O"; composed: "Ö" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "U"; composed: "Ü" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: " "; composed: "¨" })
+	out.Push(DeadKeyRule{ accent: "¨"; base: "¨"; composed: "¨" })
+	// Cedilla (¸)
+	out.Push(DeadKeyRule{ accent: "¸"; base: "c"; composed: "ç" })
+	out.Push(DeadKeyRule{ accent: "¸"; base: "C"; composed: "Ç" })
+	out.Push(DeadKeyRule{ accent: "¸"; base: " "; composed: "¸" })
 }
 
 def DeadKeyTable {
 	/// Constructs an empty dead-key table.
 	pub fun Empty() -> DeadKeyTable {
-		DeadKeyTable{ rules: [] }
+		DeadKeyTable{ rules: []; useDefault: false }
 	}
 
 	/// Constructs the default table covering acute (`´`), grave (`` ` ``), circumflex (`^`),
 	/// tilde (`~`), diaeresis (`¨`), and cedilla (`¸`).
 	pub fun Default() -> DeadKeyTable {
-		var t = DeadKeyTable.Empty()
-		// Acute (´)
-		t.Add("´", "a", "á")
-		t.Add("´", "e", "é")
-		t.Add("´", "i", "í")
-		t.Add("´", "o", "ó")
-		t.Add("´", "u", "ú")
-		t.Add("´", "y", "ý")
-		t.Add("´", "A", "Á")
-		t.Add("´", "E", "É")
-		t.Add("´", "I", "Í")
-		t.Add("´", "O", "Ó")
-		t.Add("´", "U", "Ú")
-		t.Add("´", "Y", "Ý")
-		t.Add("´", " ", "´")
-		t.Add("´", "´", "´")
-		// Grave (`)
-		t.Add("`", "a", "à")
-		t.Add("`", "e", "è")
-		t.Add("`", "i", "ì")
-		t.Add("`", "o", "ò")
-		t.Add("`", "u", "ù")
-		t.Add("`", "A", "À")
-		t.Add("`", "E", "È")
-		t.Add("`", "I", "Ì")
-		t.Add("`", "O", "Ò")
-		t.Add("`", "U", "Ù")
-		t.Add("`", " ", "`")
-		t.Add("`", "`", "`")
-		// Circumflex (^)
-		t.Add("^", "a", "â")
-		t.Add("^", "e", "ê")
-		t.Add("^", "i", "î")
-		t.Add("^", "o", "ô")
-		t.Add("^", "u", "û")
-		t.Add("^", "A", "Â")
-		t.Add("^", "E", "Ê")
-		t.Add("^", "I", "Î")
-		t.Add("^", "O", "Ô")
-		t.Add("^", "U", "Û")
-		t.Add("^", " ", "^")
-		t.Add("^", "^", "^")
-		// Tilde (~)
-		t.Add("~", "a", "ã")
-		t.Add("~", "n", "ñ")
-		t.Add("~", "o", "õ")
-		t.Add("~", "A", "Ã")
-		t.Add("~", "N", "Ñ")
-		t.Add("~", "O", "Õ")
-		t.Add("~", " ", "~")
-		t.Add("~", "~", "~")
-		// Diaeresis (¨)
-		t.Add("¨", "a", "ä")
-		t.Add("¨", "e", "ë")
-		t.Add("¨", "i", "ï")
-		t.Add("¨", "o", "ö")
-		t.Add("¨", "u", "ü")
-		t.Add("¨", "y", "ÿ")
-		t.Add("¨", "A", "Ä")
-		t.Add("¨", "E", "Ë")
-		t.Add("¨", "I", "Ï")
-		t.Add("¨", "O", "Ö")
-		t.Add("¨", "U", "Ü")
-		t.Add("¨", " ", "¨")
-		t.Add("¨", "¨", "¨")
-		// Cedilla (¸)
-		t.Add("¸", "c", "ç")
-		t.Add("¸", "C", "Ç")
-		t.Add("¸", " ", "¸")
-		t
+		DeadKeyTable{ rules: []; useDefault: true }
 	}
 
 	/// Registers or overrides a `(accent, base) -> composed` dead-key rule.
 	pub fun Add(var self, accent: String, base: String, composed: String) {
+		if self.useDefault {
+			let materialized = List[DeadKeyRule].WithCapacity(DEFAULT_DEAD_KEY_COUNT + 4)
+			PushDefaultDeadKeyRules(materialized)
+			self.rules = materialized
+			self.useDefault = false
+		}
 		var i: I64 = 0
 		for i < self.rules.Len() {
 			if self.rules[i].accent == accent && self.rules[i].base == base {
@@ -108,6 +315,9 @@ def DeadKeyTable {
 
 	/// Resolves `(accent, base)`. Returns `Some(composed)` if matched, or `None` if unmapped.
 	pub fun Compose(self, accent: String, base: String) -> ?String {
+		if self.useDefault {
+			return ComposeDefaultDeadKey(accent, base)
+		}
 		var i: I64 = 0
 		for i < self.rules.Len() {
 			let r = self.rules[i]
@@ -121,6 +331,9 @@ def DeadKeyTable {
 
 	/// Returns the number of registered dead-key rules.
 	pub fun Len(self) -> I64 {
+		if self.useDefault {
+			return DEFAULT_DEAD_KEY_COUNT
+		}
 		self.rules.Len()
 	}
 }

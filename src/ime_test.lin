@@ -455,3 +455,83 @@ fun TestCandidatePaginationAndOutOfBoundsSelection(t: ^testing.Test) {
 		.Err(e) => t.Assert(e.kind.Eq(.InvalidState))
 	}
 }
+
+@Test
+fun TestDeadKeyLazyDefaultMaterializationAndSpliceFastPaths(t: ^testing.Test) {
+	// Default dead-key table has 62 built-in rules and resolves O(1) before materialization.
+	var tbl = DeadKeyTable.Default()
+	t.Equal(tbl.Len(), 62)
+	match tbl.Compose("´", "e") {
+		.Some(v) => t.Equal(v, "é")
+		.None => t.Fail("missing ´+e")
+	}
+	match tbl.Compose("`", "A") {
+		.Some(v) => t.Equal(v, "À")
+		.None => t.Fail("missing `+A")
+	}
+	match tbl.Compose("^", "o") {
+		.Some(v) => t.Equal(v, "ô")
+		.None => t.Fail("missing ^+o")
+	}
+	match tbl.Compose("~", "N") {
+		.Some(v) => t.Equal(v, "Ñ")
+		.None => t.Fail("missing ~+N")
+	}
+	match tbl.Compose("¨", "y") {
+		.Some(v) => t.Equal(v, "ÿ")
+		.None => t.Fail("missing ¨+y")
+	}
+	match tbl.Compose("¸", "c") {
+		.Some(v) => t.Equal(v, "ç")
+		.None => t.Fail("missing ¸+c")
+	}
+	t.Assert(tbl.Compose("¸", "z").IsNone())
+
+	// Overriding an existing rule materializes lazily and keeps Len == 62.
+	tbl.Add("´", "e", "É!")
+	t.Equal(tbl.Len(), 62)
+	match tbl.Compose("´", "e") {
+		.Some(v) => t.Equal(v, "É!")
+		.None => t.Fail("override ´+e failed")
+	}
+	match tbl.Compose("¸", "C") {
+		.Some(v) => t.Equal(v, "Ç")
+		.None => t.Fail("materialized ¸+C missing")
+	}
+	// Adding a brand-new rule increments Len to 63.
+	tbl.Add("^", "z", "ẑ")
+	t.Equal(tbl.Len(), 63)
+
+	// SplicePreedit & ApplyCommit zero-alloc fast paths (no-op and full-replace).
+	let doc = "hello world 你好🚀"
+	t.Equal(CountCodepoints("abcdefghijklmnop"), 16)
+	t.Equal(CountCodepoints(doc), 15)
+
+	let emptyPre = ImePreedit.Empty()
+	let noop = match SplicePreedit(doc, 5, 5, emptyPre) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(noop.text, doc)
+
+	let fullCom = match ImeCommit.New("replaced") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let fullRes = match ApplyCommit(doc, 0, doc.Len(), fullCom) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(fullRes.text, "replaced")
+	t.Equal(fullRes.caretStartByte, 8)
+	t.Equal(fullRes.caretEndByte, 8)
+}

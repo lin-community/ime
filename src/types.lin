@@ -53,7 +53,10 @@ def ImePreedit {
 		if text.Len() > MAX_PREEDIT_BYTES {
 			return .Err(ImeError.New(.LimitExceeded, "preedit text exceeds maximum allowed byte length"))
 		}
-		try ValidateRange(text, cursorStart, cursorEnd)
+		let code = ValidateRangeCode(text.Bytes(), cursorStart, cursorEnd)
+		if code != 0 {
+			return .Err(RangeErrorFromCode(code))
+		}
 		.Ok(ImePreedit{ text: text; cursorStart: cursorStart; cursorEnd: cursorEnd })
 	}
 
@@ -79,7 +82,7 @@ def ImeCommit {
 		if text.Len() > MAX_PREEDIT_BYTES {
 			return .Err(ImeError.New(.LimitExceeded, "commit text exceeds maximum allowed byte length"))
 		}
-		if !IsValidUtf8(text) {
+		if !IsValidUtf8BytesFast(text.Bytes()) {
 			return .Err(ImeError.New(.InvalidUtf8, "commit text is not valid UTF-8"))
 		}
 		.Ok(ImeCommit{ text: text })
@@ -157,7 +160,7 @@ def ImeCandidateState {
 		if end > n {
 			end = n
 		}
-		let out: List[ImeCandidate] = []
+		let out = List[ImeCandidate].WithCapacity(end - start)
 		var i = start
 		for i < end {
 			out.Push(self.items[i])
@@ -193,7 +196,9 @@ def ImeCandidateState {
 
 	/// Clears all candidates and resets selection.
 	pub fun Clear(var self) {
-		self.items = []
+		if self.items.Len() > 0 {
+			self.items.Clear()
+		}
 		self.selectedIndex = 0
 	}
 

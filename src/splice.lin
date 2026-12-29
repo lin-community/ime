@@ -14,12 +14,27 @@ pub struct SplicedDocument {
 	pub caretEndByte: I64
 }
 
-fun AppendByteRange(sb: StringBuilder, bs: Slice[U8], start: I64, end: I64) {
-	var i = start
-	for i < end {
-		sb.AppendByte(bs[i])
-		i += 1
+fun SpliceValidated(doc: String, anchorByte: I64, replaceEndByte: I64, insert: String) -> String {
+	let docLen = doc.Len()
+	let insLen = insert.Len()
+	if insLen == 0 && anchorByte == replaceEndByte {
+		return doc
 	}
+	if anchorByte == 0 && replaceEndByte == docLen {
+		return insert
+	}
+	let totalLen = anchorByte + insLen + (docLen - replaceEndByte)
+	let sb = StringBuilder.WithCapacity(totalLen)
+	if anchorByte > 0 {
+		sb.Append(doc.Slice(0, anchorByte))
+	}
+	if insLen > 0 {
+		sb.Append(insert)
+	}
+	if replaceEndByte < docLen {
+		sb.Append(doc.Slice(replaceEndByte, docLen))
+	}
+	sb.Build()
 }
 
 /// Splices an active `ImePreedit` into `doc` replacing the UTF-8 char-boundary range
@@ -30,21 +45,20 @@ pub fun SplicePreedit(
 	replaceEndByte: I64,
 	preedit: ImePreedit,
 ) -> SplicedDocument ! ImeError {
-	try ValidateRange(doc, anchorByte, replaceEndByte)
-	try ValidateRange(preedit.text, preedit.cursorStart, preedit.cursorEnd)
+	let c1 = ValidateRangeCode(doc.Bytes(), anchorByte, replaceEndByte)
+	if c1 != 0 {
+		return .Err(RangeErrorFromCode(c1))
+	}
+	let c2 = ValidateRangeCode(preedit.text.Bytes(), preedit.cursorStart, preedit.cursorEnd)
+	if c2 != 0 {
+		return .Err(RangeErrorFromCode(c2))
+	}
 
-	let docBytes = doc.Bytes()
-	let preBytes = preedit.text.Bytes()
-	let totalLen = anchorByte + preBytes.Len() + (docBytes.Len() - replaceEndByte)
-	let sb = StringBuilder.WithCapacity(totalLen)
-	AppendByteRange(sb, docBytes, 0, anchorByte)
-	AppendByteRange(sb, preBytes, 0, preBytes.Len())
-	AppendByteRange(sb, docBytes, replaceEndByte, docBytes.Len())
-
+	let text = SpliceValidated(doc, anchorByte, replaceEndByte, preedit.text)
 	.Ok(SplicedDocument{
-		text: sb.Build()
+		text: text
 		insertedStartByte: anchorByte
-		insertedEndByte: anchorByte + preBytes.Len()
+		insertedEndByte: anchorByte + preedit.text.Len()
 		caretStartByte: anchorByte + preedit.cursorStart
 		caretEndByte: anchorByte + preedit.cursorEnd
 	})
@@ -58,22 +72,18 @@ pub fun ApplyCommit(
 	replaceEndByte: I64,
 	commit: ImeCommit,
 ) -> SplicedDocument ! ImeError {
-	try ValidateRange(doc, anchorByte, replaceEndByte)
-	if !IsValidUtf8(commit.text) {
+	let c1 = ValidateRangeCode(doc.Bytes(), anchorByte, replaceEndByte)
+	if c1 != 0 {
+		return .Err(RangeErrorFromCode(c1))
+	}
+	if !IsValidUtf8BytesFast(commit.text.Bytes()) {
 		return .Err(ImeError.New(.InvalidUtf8, "commit text is not valid UTF-8"))
 	}
 
-	let docBytes = doc.Bytes()
-	let comBytes = commit.text.Bytes()
-	let totalLen = anchorByte + comBytes.Len() + (docBytes.Len() - replaceEndByte)
-	let sb = StringBuilder.WithCapacity(totalLen)
-	AppendByteRange(sb, docBytes, 0, anchorByte)
-	AppendByteRange(sb, comBytes, 0, comBytes.Len())
-	AppendByteRange(sb, docBytes, replaceEndByte, docBytes.Len())
-
-	let endPos = anchorByte + comBytes.Len()
+	let text = SpliceValidated(doc, anchorByte, replaceEndByte, commit.text)
+	let endPos = anchorByte + commit.text.Len()
 	.Ok(SplicedDocument{
-		text: sb.Build()
+		text: text
 		insertedStartByte: anchorByte
 		insertedEndByte: endPos
 		caretStartByte: endPos

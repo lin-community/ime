@@ -1,6 +1,6 @@
 [package]
 name = "ime"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Zero-dependency pure-Lin IME composition state machine with strict UTF-8 char-boundary validation, candidate pagination, dead-key sequences, focus-loss policies, ImeHostBridge DIP, and UTF-8 safe document splicing."

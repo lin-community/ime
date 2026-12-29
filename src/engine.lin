@@ -146,7 +146,7 @@ def ImeEngine {
 	/// Polls all pending events from `bridge` and processes them deterministically in order.
 	pub fun PollAndProcess[B](var self, var bridge: B) -> List[ImeAction] ! ImeError where B: ImeHostBridge {
 		let events = try bridge.PollEvents()
-		let actions: List[ImeAction] = []
+		let actions = List[ImeAction].WithCapacity(events.Len())
 		var i: I64 = 0
 		for i < events.Len() {
 			let act = try self.ProcessEvent(events[i])

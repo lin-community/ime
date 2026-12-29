@@ -1,20 +1,40 @@
 //! Strict RFC 3629 UTF-8 validation and character-boundary helpers for IME preedit and document splicing.
 
-/// Returns `true` if `b` is a UTF-8 continuation byte (`10xxxxxx`).
-pub fun IsUtf8Continuation(b: U8) -> Bool {
+@Inline
+@NoGC
+fun IsUtf8Cont(b: U8) -> Bool {
 	(b & 0xC0u8) == 0x80u8
 }
 
-/// Validates that `bytes` contains strictly well-formed RFC 3629 UTF-8 (rejecting overlongs and UTF-16 surrogates).
-pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
+/// Returns `true` if `b` is a UTF-8 continuation byte (`10xxxxxx`).
+pub fun IsUtf8Continuation(b: U8) -> Bool {
+	IsUtf8Cont(b)
+}
+
+@NoGC
+fun IsValidUtf8BytesFast(bytes: Slice[U8]) -> Bool {
 	let n = bytes.Len()
 	var i: I64 = 0
 	for i < n {
 		let b0 = bytes[i]
 		if b0 < 0x80u8 {
 			i += 1
+			for i + 8 <= n {
+				let acc = bytes[i] | bytes[i + 1] | bytes[i + 2] | bytes[i + 3] | bytes[i + 4] |
+					bytes[i + 5] | bytes[i + 6] | bytes[i + 7]
+				if acc >= 0x80u8 {
+					break
+				}
+				i += 8
+			}
+		} else if (b0 >= 0xE1u8 && b0 <= 0xECu8) || (b0 >= 0xEEu8 && b0 <= 0xEFu8) {
+			// Most common 3-byte BMP range (CJK Hanzi/Kana/Hangul, general punctuation).
+			if i + 2 >= n || !IsUtf8Cont(bytes[i + 1]) || !IsUtf8Cont(bytes[i + 2]) {
+				return false
+			}
+			i += 3
 		} else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
-			if i + 1 >= n || !IsUtf8Continuation(bytes[i + 1]) {
+			if i + 1 >= n || !IsUtf8Cont(bytes[i + 1]) {
 				return false
 			}
 			i += 2
@@ -24,12 +44,7 @@ pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
 			}
 			let b1 = bytes[i + 1]
 			let b2 = bytes[i + 2]
-			if b1 < 0xA0u8 || b1 > 0xBFu8 || !IsUtf8Continuation(b2) {
-				return false
-			}
-			i += 3
-		} else if (b0 >= 0xE1u8 && b0 <= 0xECu8) || (b0 >= 0xEEu8 && b0 <= 0xEFu8) {
-			if i + 2 >= n || !IsUtf8Continuation(bytes[i + 1]) || !IsUtf8Continuation(bytes[i + 2]) {
+			if b1 < 0xA0u8 || b1 > 0xBFu8 || !IsUtf8Cont(b2) {
 				return false
 			}
 			i += 3
@@ -39,7 +54,7 @@ pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
 			}
 			let b1 = bytes[i + 1]
 			let b2 = bytes[i + 2]
-			if b1 < 0x80u8 || b1 > 0x9Fu8 || !IsUtf8Continuation(b2) {
+			if b1 < 0x80u8 || b1 > 0x9Fu8 || !IsUtf8Cont(b2) {
 				return false
 			}
 			i += 3
@@ -50,13 +65,12 @@ pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
 			let b1 = bytes[i + 1]
 			let b2 = bytes[i + 2]
 			let b3 = bytes[i + 3]
-			if b1 < 0x90u8 || b1 > 0xBFu8 || !IsUtf8Continuation(b2) || !IsUtf8Continuation(b3) {
+			if b1 < 0x90u8 || b1 > 0xBFu8 || !IsUtf8Cont(b2) || !IsUtf8Cont(b3) {
 				return false
 			}
 			i += 4
 		} else if b0 >= 0xF1u8 && b0 <= 0xF3u8 {
-			if i + 3 >= n || !IsUtf8Continuation(bytes[i + 1]) ||
-					!IsUtf8Continuation(bytes[i + 2]) || !IsUtf8Continuation(bytes[i + 3]) {
+			if i + 3 >= n || !IsUtf8Cont(bytes[i + 1]) || !IsUtf8Cont(bytes[i + 2]) || !IsUtf8Cont(bytes[i + 3]) {
 				return false
 			}
 			i += 4
@@ -67,7 +81,7 @@ pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
 			let b1 = bytes[i + 1]
 			let b2 = bytes[i + 2]
 			let b3 = bytes[i + 3]
-			if b1 < 0x80u8 || b1 > 0x8Fu8 || !IsUtf8Continuation(b2) || !IsUtf8Continuation(b3) {
+			if b1 < 0x80u8 || b1 > 0x8Fu8 || !IsUtf8Cont(b2) || !IsUtf8Cont(b3) {
 				return false
 			}
 			i += 4
@@ -78,9 +92,14 @@ pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
 	true
 }
 
+/// Validates that `bytes` contains strictly well-formed RFC 3629 UTF-8 (rejecting overlongs and UTF-16 surrogates).
+pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool {
+	IsValidUtf8BytesFast(bytes)
+}
+
 /// Validates that `s` contains strictly well-formed RFC 3629 UTF-8.
 pub fun IsValidUtf8(s: String) -> Bool {
-	IsValidUtf8Bytes(s.Bytes())
+	IsValidUtf8BytesFast(s.Bytes())
 }
 
 /// Returns `true` if `byteOffset` is a valid UTF-8 character boundary in `s` (`0` and `s.Len()` are always valid).
@@ -93,7 +112,7 @@ pub fun IsCharBoundary(s: String, byteOffset: I64) -> Bool {
 	if byteOffset == 0 || byteOffset == n {
 		return true
 	}
-	!IsUtf8Continuation(bs[byteOffset])
+	!IsUtf8Cont(bs[byteOffset])
 }
 
 /// Snaps `byteOffset` down to the nearest valid UTF-8 character boundary within `[0, s.Len()]`.
@@ -104,7 +123,7 @@ pub fun SnapFloorCharBoundary(s: String, byteOffset: I64) -> I64 {
 		return 0
 	}
 	var idx = if byteOffset >= n { n } else { byteOffset }
-	for idx > 0 && idx < n && IsUtf8Continuation(bs[idx]) {
+	for idx > 0 && idx < n && IsUtf8Cont(bs[idx]) {
 		idx -= 1
 	}
 	idx
@@ -121,7 +140,7 @@ pub fun SnapCeilCharBoundary(s: String, byteOffset: I64) -> I64 {
 		return n
 	}
 	var idx = byteOffset
-	for idx < n && IsUtf8Continuation(bs[idx]) {
+	for idx < n && IsUtf8Cont(bs[idx]) {
 		idx += 1
 	}
 	idx
@@ -133,8 +152,24 @@ pub fun CountCodepoints(s: String) -> I64 {
 	let n = bs.Len()
 	var count: I64 = 0
 	var i: I64 = 0
+	for i + 8 <= n {
+		let acc = bs[i] | bs[i + 1] | bs[i + 2] | bs[i + 3] | bs[i + 4] | bs[i + 5] | bs[i + 6] | bs[i + 7]
+		if acc < 0x80u8 {
+			count += 8
+			i += 8
+		} else {
+			var k: I64 = 0
+			for k < 8 {
+				if !IsUtf8Cont(bs[i + k]) {
+					count += 1
+				}
+				k += 1
+			}
+			i += 8
+		}
+	}
 	for i < n {
-		if !IsUtf8Continuation(bs[i]) {
+		if !IsUtf8Cont(bs[i]) {
 			count += 1
 		}
 		i += 1
@@ -142,17 +177,37 @@ pub fun CountCodepoints(s: String) -> I64 {
 	count
 }
 
+@Inline
+@NoGC
+fun ValidateRangeCode(bs: Slice[U8], start: I64, end: I64) -> I64 {
+	if !IsValidUtf8BytesFast(bs) {
+		return 1
+	}
+	let n = bs.Len()
+	if start < 0 || end < start || end > n {
+		return 2
+	}
+	if (start > 0 && start < n && IsUtf8Cont(bs[start])) || (end > 0 && end < n && IsUtf8Cont(bs[end])) {
+		return 3
+	}
+	0
+}
+
+fun RangeErrorFromCode(code: I64) -> ImeError {
+	if code == 1 {
+		ImeError.New(.InvalidUtf8, "text is not valid UTF-8")
+	} else if code == 2 {
+		ImeError.New(.OutOfBounds, "byte range out of bounds")
+	} else {
+		ImeError.New(.NotCharBoundary, "byte offset splits a multi-byte UTF-8 character")
+	}
+}
+
 /// Validates that `s` is valid UTF-8 and `[start, end]` are ordered UTF-8 char boundaries.
 pub fun ValidateRange(s: String, start: I64, end: I64) -> Unit ! ImeError {
-	if !IsValidUtf8(s) {
-		return .Err(ImeError.New(.InvalidUtf8, "text is not valid UTF-8"))
-	}
-	let n = s.Len()
-	if start < 0 || end < start || end > n {
-		return .Err(ImeError.New(.OutOfBounds, "byte range out of bounds"))
-	}
-	if !IsCharBoundary(s, start) || !IsCharBoundary(s, end) {
-		return .Err(ImeError.New(.NotCharBoundary, "byte offset splits a multi-byte UTF-8 character"))
+	let code = ValidateRangeCode(s.Bytes(), start, end)
+	if code != 0 {
+		return .Err(RangeErrorFromCode(code))
 	}
 	.Ok(.())
 }
