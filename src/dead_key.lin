@@ -1,0 +1,126 @@
+//! Dead-key composition table (diacritic + base character -> composed UTF-8 glyph).
+
+/// Mapping rule for a dead-key sequence (`accent` + `base` -> `composed`).
+pub struct DeadKeyRule {
+	pub accent: String
+	pub base: String
+	pub composed: String
+}
+
+/// Deterministic dead-key composer supporting built-in Latin accents and custom rules.
+pub struct DeadKeyTable {
+	rules: List[DeadKeyRule]
+}
+
+def DeadKeyTable {
+	/// Constructs an empty dead-key table.
+	pub fun Empty() -> DeadKeyTable {
+		DeadKeyTable{ rules: [] }
+	}
+
+	/// Constructs the default table covering acute (`´`), grave (`` ` ``), circumflex (`^`),
+	/// tilde (`~`), diaeresis (`¨`), and cedilla (`¸`).
+	pub fun Default() -> DeadKeyTable {
+		var t = DeadKeyTable.Empty()
+		// Acute (´)
+		t.Add("´", "a", "á")
+		t.Add("´", "e", "é")
+		t.Add("´", "i", "í")
+		t.Add("´", "o", "ó")
+		t.Add("´", "u", "ú")
+		t.Add("´", "y", "ý")
+		t.Add("´", "A", "Á")
+		t.Add("´", "E", "É")
+		t.Add("´", "I", "Í")
+		t.Add("´", "O", "Ó")
+		t.Add("´", "U", "Ú")
+		t.Add("´", "Y", "Ý")
+		t.Add("´", " ", "´")
+		t.Add("´", "´", "´")
+		// Grave (`)
+		t.Add("`", "a", "à")
+		t.Add("`", "e", "è")
+		t.Add("`", "i", "ì")
+		t.Add("`", "o", "ò")
+		t.Add("`", "u", "ù")
+		t.Add("`", "A", "À")
+		t.Add("`", "E", "È")
+		t.Add("`", "I", "Ì")
+		t.Add("`", "O", "Ò")
+		t.Add("`", "U", "Ù")
+		t.Add("`", " ", "`")
+		t.Add("`", "`", "`")
+		// Circumflex (^)
+		t.Add("^", "a", "â")
+		t.Add("^", "e", "ê")
+		t.Add("^", "i", "î")
+		t.Add("^", "o", "ô")
+		t.Add("^", "u", "û")
+		t.Add("^", "A", "Â")
+		t.Add("^", "E", "Ê")
+		t.Add("^", "I", "Î")
+		t.Add("^", "O", "Ô")
+		t.Add("^", "U", "Û")
+		t.Add("^", " ", "^")
+		t.Add("^", "^", "^")
+		// Tilde (~)
+		t.Add("~", "a", "ã")
+		t.Add("~", "n", "ñ")
+		t.Add("~", "o", "õ")
+		t.Add("~", "A", "Ã")
+		t.Add("~", "N", "Ñ")
+		t.Add("~", "O", "Õ")
+		t.Add("~", " ", "~")
+		t.Add("~", "~", "~")
+		// Diaeresis (¨)
+		t.Add("¨", "a", "ä")
+		t.Add("¨", "e", "ë")
+		t.Add("¨", "i", "ï")
+		t.Add("¨", "o", "ö")
+		t.Add("¨", "u", "ü")
+		t.Add("¨", "y", "ÿ")
+		t.Add("¨", "A", "Ä")
+		t.Add("¨", "E", "Ë")
+		t.Add("¨", "I", "Ï")
+		t.Add("¨", "O", "Ö")
+		t.Add("¨", "U", "Ü")
+		t.Add("¨", " ", "¨")
+		t.Add("¨", "¨", "¨")
+		// Cedilla (¸)
+		t.Add("¸", "c", "ç")
+		t.Add("¸", "C", "Ç")
+		t.Add("¸", " ", "¸")
+		t
+	}
+
+	/// Registers or overrides a `(accent, base) -> composed` dead-key rule.
+	pub fun Add(var self, accent: String, base: String, composed: String) {
+		var i: I64 = 0
+		for i < self.rules.Len() {
+			if self.rules[i].accent == accent && self.rules[i].base == base {
+				self.rules[i] = DeadKeyRule{ accent: accent; base: base; composed: composed }
+				return
+			}
+			i += 1
+		}
+		self.rules.Push(DeadKeyRule{ accent: accent; base: base; composed: composed })
+	}
+
+	/// Resolves `(accent, base)`. Returns `Some(composed)` if matched, or `None` if unmapped.
+	pub fun Compose(self, accent: String, base: String) -> ?String {
+		var i: I64 = 0
+		for i < self.rules.Len() {
+			let r = self.rules[i]
+			if r.accent == accent && r.base == base {
+				return .Some(r.composed)
+			}
+			i += 1
+		}
+		.None
+	}
+
+	/// Returns the number of registered dead-key rules.
+	pub fun Len(self) -> I64 {
+		self.rules.Len()
+	}
+}

@@ -1,0 +1,354 @@
+//! Core IME event, cursor rectangle, candidate pagination, and policy types.
+//! Field names align directly with `window` (`ImePreedit`, `ImeCommit`, `ImeCursorRect`).
+
+/// Maximum allowed preedit byte length (64 KiB) to guard against abusive IME input.
+pub const MAX_PREEDIT_BYTES: I64 = 65536
+
+/// Maximum allowed candidate list entries per update.
+pub const MAX_CANDIDATES: I64 = 4096
+
+/// IME candidate / caret rectangle in logical window coordinates (matches `window.ImeCursorRect`).
+pub struct ImeCursorRect {
+	pub x: I32 = 0 as I32
+	pub y: I32 = 0 as I32
+	pub width: I32 = 0 as I32
+	pub height: I32 = 0 as I32
+}
+
+def ImeCursorRect {
+	/// Constructs an `ImeCursorRect` with logical `(x, y, width, height)`.
+	pub fun New(x: I32, y: I32, width: I32, height: I32) -> ImeCursorRect {
+		ImeCursorRect{
+			x: x
+			y: y
+			width: width
+			height: height
+		}
+	}
+
+	/// Validates non-negative dimensions (`width >= 0 && height >= 0`).
+	pub fun Validate(self) -> Unit ! ImeError {
+		if self.width < 0 as I32 || self.height < 0 as I32 {
+			return .Err(ImeError.New(.InvalidCursorRect, "IME cursor rect width and height must be non-negative"))
+		}
+		.Ok(.())
+	}
+
+	/// Structural equality.
+	pub fun Eq(self, other: ImeCursorRect) -> Bool {
+		self.x == other.x && self.y == other.y && self.width == other.width && self.height == other.height
+	}
+}
+
+/// Active preedit payload (matches `window.WindowEvent.ImePreedit` fields).
+pub struct ImePreedit {
+	pub text: String
+	pub cursorStart: I64
+	pub cursorEnd: I64
+}
+
+def ImePreedit {
+	/// Creates a validated `ImePreedit` value.
+	pub fun New(text: String, cursorStart: I64, cursorEnd: I64) -> ImePreedit ! ImeError {
+		if text.Len() > MAX_PREEDIT_BYTES {
+			return .Err(ImeError.New(.LimitExceeded, "preedit text exceeds maximum allowed byte length"))
+		}
+		try ValidateRange(text, cursorStart, cursorEnd)
+		.Ok(ImePreedit{ text: text; cursorStart: cursorStart; cursorEnd: cursorEnd })
+	}
+
+	/// Returns an empty preedit.
+	pub fun Empty() -> ImePreedit {
+		ImePreedit{ text: ""; cursorStart: 0; cursorEnd: 0 }
+	}
+
+	/// Returns `true` when preedit text is empty.
+	pub fun IsEmpty(self) -> Bool {
+		self.text.Len() == 0
+	}
+}
+
+/// Committed text payload (matches `window.WindowEvent.ImeCommit` fields).
+pub struct ImeCommit {
+	pub text: String
+}
+
+def ImeCommit {
+	/// Creates a validated `ImeCommit` value.
+	pub fun New(text: String) -> ImeCommit ! ImeError {
+		if text.Len() > MAX_PREEDIT_BYTES {
+			return .Err(ImeError.New(.LimitExceeded, "commit text exceeds maximum allowed byte length"))
+		}
+		if !IsValidUtf8(text) {
+			return .Err(ImeError.New(.InvalidUtf8, "commit text is not valid UTF-8"))
+		}
+		.Ok(ImeCommit{ text: text })
+	}
+}
+
+/// Single IME candidate entry displayed in a candidate popup window.
+pub struct ImeCandidate {
+	pub text: String
+	pub annotation: String = ""
+}
+
+def ImeCandidate {
+	/// Constructs a candidate with text and optional annotation/label.
+	pub fun New(text: String, annotation: String) -> ImeCandidate {
+		ImeCandidate{ text: text; annotation: annotation }
+	}
+}
+
+/// Paginated candidate list state.
+pub struct ImeCandidateState {
+	pub items: List[ImeCandidate]
+	pub pageSize: I64 = 9
+	pub selectedIndex: I64 = 0
+}
+
+def ImeCandidateState {
+	/// Creates an empty candidate state with the given page size (clamped to `[1, 20]`).
+	pub fun New(pageSize: I64) -> ImeCandidateState {
+		let ps = if pageSize <= 0 {
+			9
+		} else if pageSize > 20 {
+			20
+		} else {
+			pageSize
+		}
+		ImeCandidateState{ items: []; pageSize: ps; selectedIndex: 0 }
+	}
+
+	/// Total number of candidates.
+	pub fun Len(self) -> I64 {
+		self.items.Len()
+	}
+
+	/// Returns `true` when there are no candidates.
+	pub fun IsEmpty(self) -> Bool {
+		self.items.Len() == 0
+	}
+
+	/// Total number of pages (`0` when empty).
+	pub fun PageCount(self) -> I64 {
+		let n = self.items.Len()
+		if n == 0 {
+			return 0
+		}
+		(n + self.pageSize - 1) / self.pageSize
+	}
+
+	/// Current 0-based page index derived from `selectedIndex`.
+	pub fun CurrentPage(self) -> I64 {
+		if self.items.Len() == 0 {
+			return 0
+		}
+		self.selectedIndex / self.pageSize
+	}
+
+	/// Returns the candidates visible on the current page.
+	pub fun VisiblePage(self) -> List[ImeCandidate] {
+		let n = self.items.Len()
+		if n == 0 {
+			return []
+		}
+		let start = self.CurrentPage() * self.pageSize
+		var end = start + self.pageSize
+		if end > n {
+			end = n
+		}
+		let out: List[ImeCandidate] = []
+		var i = start
+		for i < end {
+			out.Push(self.items[i])
+			i += 1
+		}
+		out
+	}
+
+	/// Returns the currently highlighted candidate, if any.
+	pub fun Selected(self) -> ?ImeCandidate {
+		if self.items.Len() == 0 || self.selectedIndex < 0 || self.selectedIndex >= self.items.Len() {
+			return .None
+		}
+		.Some(self.items[self.selectedIndex])
+	}
+
+	/// Replaces candidate items and resets selection to `0`.
+	pub fun SetItems(var self, items: List[ImeCandidate]) -> Unit ! ImeError {
+		if items.Len() > MAX_CANDIDATES {
+			return .Err(ImeError.New(.LimitExceeded, "candidate list exceeds maximum allowed size"))
+		}
+		var i: I64 = 0
+		for i < items.Len() {
+			if !IsValidUtf8(items[i].text) {
+				return .Err(ImeError.New(.InvalidUtf8, "candidate text is not valid UTF-8"))
+			}
+			i += 1
+		}
+		self.items = items
+		self.selectedIndex = 0
+		.Ok(.())
+	}
+
+	/// Clears all candidates and resets selection.
+	pub fun Clear(var self) {
+		self.items = []
+		self.selectedIndex = 0
+	}
+
+	/// Moves selection to the next candidate (wraps to `0`).
+	pub fun NextCandidate(var self) -> Bool {
+		let n = self.items.Len()
+		if n == 0 {
+			return false
+		}
+		self.selectedIndex = (self.selectedIndex + 1) % n
+		true
+	}
+
+	/// Moves selection to the previous candidate (wraps to `n - 1`).
+	pub fun PrevCandidate(var self) -> Bool {
+		let n = self.items.Len()
+		if n == 0 {
+			return false
+		}
+		self.selectedIndex = (self.selectedIndex + n - 1) % n
+		true
+	}
+
+	/// Advances to the first item of the next page (clamps at last page).
+	pub fun NextPage(var self) -> Bool {
+		let pages = self.PageCount()
+		if pages <= 1 {
+			return false
+		}
+		let cur = self.CurrentPage()
+		if cur + 1 >= pages {
+			return false
+		}
+		self.selectedIndex = (cur + 1) * self.pageSize
+		true
+	}
+
+	/// Moves to the first item of the previous page (clamps at page 0).
+	pub fun PrevPage(var self) -> Bool {
+		let cur = self.CurrentPage()
+		if cur <= 0 {
+			return false
+		}
+		self.selectedIndex = (cur - 1) * self.pageSize
+		true
+	}
+
+	/// Selects a 0-based item index relative to the current page (e.g. number keys `1..9` -> `0..8`).
+	pub fun SelectOnPage(var self, offsetInPage: I64) -> ?ImeCandidate {
+		if offsetInPage < 0 || offsetInPage >= self.pageSize {
+			return .None
+		}
+		let idx = self.CurrentPage() * self.pageSize + offsetInPage
+		if idx < 0 || idx >= self.items.Len() {
+			return .None
+		}
+		self.selectedIndex = idx
+		.Some(self.items[idx])
+	}
+}
+
+/// Policy applied when the active text input loses window/widget focus during composition.
+pub enum FocusLossPolicy {
+	/// Commit any active preedit string into the document.
+	CommitPreedit
+	/// Discard active preedit and transition to `Cancelled`.
+	CancelPreedit
+	/// Preserve active preedit without committing or cancelling.
+	KeepComposing
+}
+
+/// Deterministic lifecycle state of the IME composition engine.
+pub enum CompositionPhase {
+	Idle
+	Composing
+	Committed
+	Cancelled
+}
+
+def CompositionPhase {
+	/// Structural equality for `CompositionPhase`.
+	pub fun Eq(self, other: CompositionPhase) -> Bool {
+		match self {
+			.Idle => match other {
+				.Idle => true
+				_ => false
+			}
+			.Composing => match other {
+				.Composing => true
+				_ => false
+			}
+			.Committed => match other {
+				.Committed => true
+				_ => false
+			}
+			.Cancelled => match other {
+				.Cancelled => true
+				_ => false
+			}
+		}
+	}
+
+	/// Human-readable phase name.
+	pub fun ToString(self) -> String {
+		match self {
+			.Idle => "Idle"
+			.Composing => "Composing"
+			.Committed => "Committed"
+			.Cancelled => "Cancelled"
+		}
+	}
+}
+
+/// Normalized IME input events emitted by a host platform bridge or mock driver.
+pub enum ImeEvent {
+	Preedit {
+		text: String
+		cursorStart: I64
+		cursorEnd: I64
+	}
+	Commit {
+		text: String
+	}
+	Cancel
+	UpdateCandidates {
+		candidates: List[ImeCandidate]
+	}
+	SelectCandidate {
+		offsetInPage: I64
+	}
+	NextCandidate
+	PrevCandidate
+	NextCandidatePage
+	PrevCandidatePage
+	DeadKey {
+		accent: String
+	}
+	KeyText {
+		text: String
+	}
+	FocusLost
+}
+
+/// Result action produced by processing an `ImeEvent` through `ImeEngine`.
+pub enum ImeAction {
+	None
+	PreeditUpdated {
+		preedit: ImePreedit
+	}
+	Committed {
+		text: String
+	}
+	Cancelled
+	CandidatesUpdated {
+		page: I64
+		selectedIndex: I64
+	}
+}

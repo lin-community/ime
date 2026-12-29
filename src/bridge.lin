@@ -1,0 +1,119 @@
+//! Dependency-inversion bridge trait (`ImeHostBridge`) and deterministic `MockImeHostBridge`.
+
+/// Dependency-inversion contract connecting `ImeEngine` to a host OS / windowing backend
+/// (e.g., `window`, macOS NSTextInputClient, Win32 IMM32/TSF, Wayland text-input-v3, or Web IME).
+pub trait ImeHostBridge {
+	/// Updates the host IME candidate/caret anchor rectangle in logical window coordinates.
+	fun SetCursorRect(var self, rect: ImeCursorRect) -> Unit ! ImeError
+
+	/// Enables IME text input on the host window/surface.
+	fun EnableIme(var self) -> Unit ! ImeError
+
+	/// Disables IME text input on the host window/surface.
+	fun DisableIme(var self) -> Unit ! ImeError
+
+	/// Drains pending IME events from the host in FIFO order.
+	fun PollEvents(var self) -> List[ImeEvent] ! ImeError
+}
+
+/// Deterministic in-memory mock implementation of `ImeHostBridge` for headless tests and editors.
+pub struct MockImeHostBridge {
+	enabled: Bool
+	cursorRect: ImeCursorRect
+	rectHistory: List[ImeCursorRect]
+	pending: List[ImeEvent]
+	enableCount: I64
+	disableCount: I64
+	failNextOp: ?String
+}
+
+def MockImeHostBridge {
+	/// Creates a disabled mock host bridge with an empty event queue.
+	pub fun New() -> MockImeHostBridge {
+		MockImeHostBridge{
+			enabled: false
+			cursorRect: ImeCursorRect{}
+			rectHistory: []
+			pending: []
+			enableCount: 0
+			disableCount: 0
+			failNextOp: .None
+		}
+	}
+
+	/// Returns whether IME is currently enabled on the mock host.
+	pub fun IsEnabled(self) -> Bool {
+		self.enabled
+	}
+
+	/// Returns the most recently set cursor rectangle.
+	pub fun CursorRect(self) -> ImeCursorRect {
+		self.cursorRect
+	}
+
+	/// Returns all cursor rectangles recorded via `SetCursorRect`.
+	pub fun RectHistory(self) -> List[ImeCursorRect] {
+		self.rectHistory
+	}
+
+	/// Number of times `EnableIme` succeeded.
+	pub fun EnableCount(self) -> I64 {
+		self.enableCount
+	}
+
+	/// Number of times `DisableIme` succeeded.
+	pub fun DisableCount(self) -> I64 {
+		self.disableCount
+	}
+
+	/// Enqueues a synthetic `ImeEvent` to be returned by the next `PollEvents` call.
+	pub fun PushEvent(var self, ev: ImeEvent) {
+		self.pending.Push(ev)
+	}
+
+	/// Injects a one-shot bridge error on the next call to `op` (`"set_cursor_rect"`, `"enable"`, `"disable"`, or `"poll"`).
+	pub fun InjectFailure(var self, op: String) {
+		self.failNextOp = .Some(op)
+	}
+
+	fun TakeFailure(var self, op: String) -> Unit ! ImeError {
+		if let .Some(want) = self.failNextOp {
+			if want == op {
+				self.failNextOp = .None
+				return .Err(ImeError.New(.BridgeFailure, "mock bridge failure injected for " + op))
+			}
+		}
+		.Ok(.())
+	}
+}
+
+def MockImeHostBridge: ImeHostBridge {
+	pub fun SetCursorRect(var self, rect: ImeCursorRect) -> Unit ! ImeError {
+		try rect.Validate()
+		try self.TakeFailure("set_cursor_rect")
+		self.cursorRect = rect
+		self.rectHistory.Push(rect)
+		.Ok(.())
+	}
+
+	pub fun EnableIme(var self) -> Unit ! ImeError {
+		try self.TakeFailure("enable")
+		self.enabled = true
+		self.enableCount += 1
+		.Ok(.())
+	}
+
+	pub fun DisableIme(var self) -> Unit ! ImeError {
+		try self.TakeFailure("disable")
+		self.enabled = false
+		self.disableCount += 1
+		.Ok(.())
+	}
+
+	pub fun PollEvents(var self) -> List[ImeEvent] ! ImeError {
+		try self.TakeFailure("poll")
+		let out = self.pending
+		self.pending = []
+		.Ok(out)
+	}
+}

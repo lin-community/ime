@@ -1,0 +1,348 @@
+//! Deterministic IME composition state machine (`Idle` -> `Composing` -> `Committed` / `Cancelled`).
+
+/// Deterministic IME composition engine supporting UTF-8 preedit, candidate pagination,
+/// dead-key sequences, and configurable focus-loss policies.
+pub struct ImeEngine {
+	phase: CompositionPhase
+	preedit: ImePreedit
+	lastCommit: ?String
+	candidates: ImeCandidateState
+	pendingDeadKey: ?String
+	deadKeys: DeadKeyTable
+	focusLossPolicy: FocusLossPolicy
+	cursorRect: ImeCursorRect
+	enabled: Bool
+}
+
+def ImeEngine {
+	/// Creates a new `ImeEngine` in `Idle` phase with default dead-key table, page size 9,
+	/// and `FocusLossPolicy.CommitPreedit`.
+	pub fun New() -> ImeEngine {
+		ImeEngine{
+			phase: .Idle
+			preedit: ImePreedit.Empty()
+			lastCommit: .None
+			candidates: ImeCandidateState.New(9)
+			pendingDeadKey: .None
+			deadKeys: DeadKeyTable.Default()
+			focusLossPolicy: .CommitPreedit
+			cursorRect: ImeCursorRect{}
+			enabled: false
+		}
+	}
+
+	/// Creates an `ImeEngine` with explicit focus-loss policy and candidate page size.
+	pub fun WithConfig(policy: FocusLossPolicy, pageSize: I64) -> ImeEngine {
+		ImeEngine{
+			phase: .Idle
+			preedit: ImePreedit.Empty()
+			lastCommit: .None
+			candidates: ImeCandidateState.New(pageSize)
+			pendingDeadKey: .None
+			deadKeys: DeadKeyTable.Default()
+			focusLossPolicy: policy
+			cursorRect: ImeCursorRect{}
+			enabled: false
+		}
+	}
+
+	/// Current lifecycle phase.
+	pub fun Phase(self) -> CompositionPhase {
+		self.phase
+	}
+
+	/// Returns `true` when currently composing (preedit or pending dead-key active).
+	pub fun IsComposing(self) -> Bool {
+		self.phase.Eq(.Composing)
+	}
+
+	/// Current active preedit payload.
+	pub fun Preedit(self) -> ImePreedit {
+		self.preedit
+	}
+
+	/// Most recently committed text (present when phase is `Committed`).
+	pub fun LastCommit(self) -> ?String {
+		self.lastCommit
+	}
+
+	/// Current candidate list pagination snapshot.
+	pub fun Candidates(self) -> ImeCandidateState {
+		self.candidates
+	}
+
+	/// Active pending dead-key accent, if any.
+	pub fun PendingDeadKey(self) -> ?String {
+		self.pendingDeadKey
+	}
+
+	/// Current focus-loss policy.
+	pub fun FocusLossPolicy(self) -> FocusLossPolicy {
+		self.focusLossPolicy
+	}
+
+	/// Updates the focus-loss policy.
+	pub fun SetFocusLossPolicy(var self, policy: FocusLossPolicy) {
+		self.focusLossPolicy = policy
+	}
+
+	/// Replaces the dead-key composition table.
+	pub fun SetDeadKeyTable(var self, table: DeadKeyTable) {
+		self.deadKeys = table
+	}
+
+	/// Last cursor rectangle synchronized through this engine.
+	pub fun CursorRect(self) -> ImeCursorRect {
+		self.cursorRect
+	}
+
+	/// Whether IME is currently enabled.
+	pub fun IsEnabled(self) -> Bool {
+		self.enabled
+	}
+
+	/// Acknowledges a terminal `Committed` or `Cancelled` phase, returning the engine to `Idle`.
+	pub fun Acknowledge(var self) {
+		if self.phase.Eq(.Committed) || self.phase.Eq(.Cancelled) {
+			self.phase = .Idle
+			self.lastCommit = .None
+		}
+	}
+
+	/// Resets all composition state back to `Idle`.
+	pub fun Reset(var self) {
+		self.phase = .Idle
+		self.preedit = ImePreedit.Empty()
+		self.lastCommit = .None
+		self.candidates.Clear()
+		self.pendingDeadKey = .None
+	}
+
+	/// Enables IME via the supplied host bridge.
+	pub fun Enable[B](var self, var bridge: B) -> Unit ! ImeError where B: ImeHostBridge {
+		try bridge.EnableIme()
+		self.enabled = true
+		.Ok(.())
+	}
+
+	/// Disables IME via the supplied host bridge and applies focus-loss cleanup if composing.
+	pub fun Disable[B](var self, var bridge: B) -> ImeAction ! ImeError where B: ImeHostBridge {
+		try bridge.DisableIme()
+		self.enabled = false
+		if self.phase.Eq(.Composing) {
+			return self.HandleFocusLost()
+		}
+		.Ok(.None)
+	}
+
+	/// Validates and forwards a cursor rectangle update to the host bridge.
+	pub fun SyncCursorRect[B](var self, var bridge: B, rect: ImeCursorRect) -> Unit ! ImeError where B: ImeHostBridge {
+		try rect.Validate()
+		try bridge.SetCursorRect(rect)
+		self.cursorRect = rect
+		.Ok(.())
+	}
+
+	/// Polls all pending events from `bridge` and processes them deterministically in order.
+	pub fun PollAndProcess[B](var self, var bridge: B) -> List[ImeAction] ! ImeError where B: ImeHostBridge {
+		let events = try bridge.PollEvents()
+		let actions: List[ImeAction] = []
+		var i: I64 = 0
+		for i < events.Len() {
+			let act = try self.ProcessEvent(events[i])
+			match act {
+				.None => {}
+				_ => actions.Push(act)
+			}
+			i += 1
+		}
+		.Ok(actions)
+	}
+
+	/// Processes a single normalized `ImeEvent` through the deterministic state machine.
+	pub fun ProcessEvent(var self, ev: ImeEvent) -> ImeAction ! ImeError {
+		// Entering a new active event after Committed/Cancelled implicitly starts from Idle.
+		if self.phase.Eq(.Committed) || self.phase.Eq(.Cancelled) {
+			self.phase = .Idle
+			self.lastCommit = .None
+		}
+		match ev {
+			.Preedit{ text; cursorStart; cursorEnd } => {
+				self.UpdatePreedit(text, cursorStart, cursorEnd)
+			}
+			.Commit{ text } => {
+				self.CommitText(text)
+			}
+			.Cancel => {
+				.Ok(self.CancelComposition())
+			}
+			.UpdateCandidates{ candidates } => {
+				try self.candidates.SetItems(candidates)
+				.Ok(.CandidatesUpdated{
+					page: self.candidates.CurrentPage()
+					selectedIndex: self.candidates.selectedIndex
+				})
+			}
+			.SelectCandidate{ offsetInPage } => {
+				match self.candidates.SelectOnPage(offsetInPage) {
+					.Some(cand) => self.CommitText(cand.text)
+					.None => .Err(ImeError.New(.OutOfBounds, "candidate offset out of range on current page"))
+				}
+			}
+			.NextCandidate => {
+				if self.candidates.NextCandidate() {
+					return .Ok(.CandidatesUpdated{
+						page: self.candidates.CurrentPage()
+						selectedIndex: self.candidates.selectedIndex
+					})
+				}
+				.Ok(.None)
+			}
+			.PrevCandidate => {
+				if self.candidates.PrevCandidate() {
+					return .Ok(.CandidatesUpdated{
+						page: self.candidates.CurrentPage()
+						selectedIndex: self.candidates.selectedIndex
+					})
+				}
+				.Ok(.None)
+			}
+			.NextCandidatePage => {
+				if self.candidates.NextPage() {
+					return .Ok(.CandidatesUpdated{
+						page: self.candidates.CurrentPage()
+						selectedIndex: self.candidates.selectedIndex
+					})
+				}
+				.Ok(.None)
+			}
+			.PrevCandidatePage => {
+				if self.candidates.PrevPage() {
+					return .Ok(.CandidatesUpdated{
+						page: self.candidates.CurrentPage()
+						selectedIndex: self.candidates.selectedIndex
+					})
+				}
+				.Ok(.None)
+			}
+			.DeadKey{ accent } => {
+				self.HandleDeadKey(accent)
+			}
+			.KeyText{ text } => {
+				self.HandleKeyText(text)
+			}
+			.FocusLost => {
+				self.HandleFocusLost()
+			}
+		}
+	}
+
+	/// Updates preedit text and selection offsets (validating strict UTF-8 char boundaries).
+	/// An empty preedit while composing cancels composition; an empty preedit while idle is a no-op.
+	pub fun UpdatePreedit(var self, text: String, cursorStart: I64, cursorEnd: I64) -> ImeAction ! ImeError {
+		let pre = try ImePreedit.New(text, cursorStart, cursorEnd)
+		self.pendingDeadKey = .None
+		if pre.IsEmpty() {
+			if self.phase.Eq(.Composing) {
+				return .Ok(self.CancelComposition())
+			}
+			self.preedit = pre
+			return .Ok(.None)
+		}
+		self.preedit = pre
+		self.phase = .Composing
+		self.lastCommit = .None
+		.Ok(.PreeditUpdated{ preedit: pre })
+	}
+
+	/// Commits UTF-8 text and clears preedit, dead-key, and candidate state.
+	pub fun CommitText(var self, text: String) -> ImeAction ! ImeError {
+		let committed = try ImeCommit.New(text)
+		self.preedit = ImePreedit.Empty()
+		self.pendingDeadKey = .None
+		self.candidates.Clear()
+		self.lastCommit = .Some(committed.text)
+		self.phase = .Committed
+		.Ok(.Committed{ text: committed.text })
+	}
+
+	/// Commits the currently selected candidate, or returns `InvalidState` if no candidate exists.
+	pub fun CommitSelectedCandidate(var self) -> ImeAction ! ImeError {
+		match self.candidates.Selected() {
+			.Some(cand) => self.CommitText(cand.text)
+			.None => .Err(ImeError.New(.InvalidState, "no candidate available to commit"))
+		}
+	}
+
+	/// Cancels active composition, clearing preedit, dead-key, and candidates.
+	pub fun CancelComposition(var self) -> ImeAction {
+		let wasComposing = self.phase.Eq(.Composing) || self.pendingDeadKey.IsSome() || !self.preedit.IsEmpty()
+		self.preedit = ImePreedit.Empty()
+		self.pendingDeadKey = .None
+		self.candidates.Clear()
+		self.lastCommit = .None
+		if wasComposing {
+			self.phase = .Cancelled
+			return .Cancelled
+		}
+		self.phase = .Idle
+		.None
+	}
+
+	fun HandleDeadKey(var self, accent: String) -> ImeAction ! ImeError {
+		if accent.Len() == 0 || !IsValidUtf8(accent) {
+			return .Err(ImeError.New(.InvalidUtf8, "dead-key accent must be non-empty valid UTF-8"))
+		}
+		if let .Some(prevAccent) = self.pendingDeadKey {
+			let composed = match self.deadKeys.Compose(prevAccent, accent) {
+				.Some(c) => c
+				.None => prevAccent + accent
+			}
+			return self.CommitText(composed)
+		}
+		self.pendingDeadKey = .Some(accent)
+		let pre = try ImePreedit.New(accent, 0, accent.Len())
+		self.preedit = pre
+		self.phase = .Composing
+		self.lastCommit = .None
+		.Ok(.PreeditUpdated{ preedit: pre })
+	}
+
+	fun HandleKeyText(var self, text: String) -> ImeAction ! ImeError {
+		if !IsValidUtf8(text) {
+			return .Err(ImeError.New(.InvalidUtf8, "key text is not valid UTF-8"))
+		}
+		if let .Some(accent) = self.pendingDeadKey {
+			let composed = match self.deadKeys.Compose(accent, text) {
+				.Some(c) => c
+				.None => accent + text
+			}
+			return self.CommitText(composed)
+		}
+		if text.Len() == 0 {
+			return .Ok(.None)
+		}
+		self.CommitText(text)
+	}
+
+	fun HandleFocusLost(var self) -> ImeAction ! ImeError {
+		if !self.phase.Eq(.Composing) {
+			return .Ok(.None)
+		}
+		match self.focusLossPolicy {
+			.CommitPreedit => {
+				let txt = self.preedit.text
+				if txt.Len() > 0 {
+					return self.CommitText(txt)
+				}
+				.Ok(self.CancelComposition())
+			}
+			.CancelPreedit => {
+				.Ok(self.CancelComposition())
+			}
+			.KeepComposing => {
+				.Ok(.None)
+			}
+		}
+	}
+}

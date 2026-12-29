@@ -1,0 +1,344 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestCompositionStateMachineLifecycle(t: ^testing.Test) {
+	var eng = ImeEngine.New()
+	t.Assert(eng.Phase().Eq(.Idle))
+	t.Assert(!eng.IsComposing())
+
+	// Idle -> Composing
+	let act1 = match eng.ProcessEvent(ImeEvent.Preedit{ text: "nihao"; cursorStart: 5; cursorEnd: 5 }) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("preedit failed: " + e.ToString())
+			return
+		}
+	}
+	match act1 {
+		.PreeditUpdated{ preedit } => {
+			t.Equal(preedit.text, "nihao")
+			t.Equal(preedit.cursorStart, 5)
+			t.Equal(preedit.cursorEnd, 5)
+		}
+		_ => t.Fail("expected PreeditUpdated")
+	}
+	t.Assert(eng.Phase().Eq(.Composing))
+	t.Assert(eng.IsComposing())
+
+	// Composing -> Committed
+	let act2 = match eng.ProcessEvent(ImeEvent.Commit{ text: "你好" }) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail("commit failed: " + e.ToString())
+			return
+		}
+	}
+	match act2 {
+		.Committed{ text } => t.Equal(text, "你好")
+		_ => t.Fail("expected Committed")
+	}
+	t.Assert(eng.Phase().Eq(.Committed))
+	t.Assert(eng.Preedit().IsEmpty())
+	match eng.LastCommit() {
+		.Some(v) => t.Equal(v, "你好")
+		.None => t.Fail("expected LastCommit")
+	}
+
+	eng.Acknowledge()
+	t.Assert(eng.Phase().Eq(.Idle))
+
+	// Composing -> Cancelled via empty preedit
+	match eng.UpdatePreedit("wo", 2, 2) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Assert(eng.Phase().Eq(.Composing))
+	let act3 = match eng.UpdatePreedit("", 0, 0) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match act3 {
+		.Cancelled => {}
+		_ => t.Fail("expected Cancelled on empty preedit")
+	}
+	t.Assert(eng.Phase().Eq(.Cancelled))
+}
+
+@Test
+fun TestUtf8BoundaryValidationAndSnapping(t: ^testing.Test) {
+	// "你" = 3 bytes, "好" = 3 bytes, "😀" = 4 bytes -> total 10 bytes
+	let s = "你好😀"
+	t.Assert(IsValidUtf8(s))
+	t.Equal(s.Len(), 10)
+	t.Equal(CountCodepoints(s), 3)
+
+	t.Assert(IsCharBoundary(s, 0))
+	t.Assert(!IsCharBoundary(s, 1))
+	t.Assert(!IsCharBoundary(s, 2))
+	t.Assert(IsCharBoundary(s, 3))
+	t.Assert(!IsCharBoundary(s, 4))
+	t.Assert(IsCharBoundary(s, 6))
+	t.Assert(!IsCharBoundary(s, 7))
+	t.Assert(!IsCharBoundary(s, 8))
+	t.Assert(!IsCharBoundary(s, 9))
+	t.Assert(IsCharBoundary(s, 10))
+
+	t.Equal(SnapFloorCharBoundary(s, 1), 0)
+	t.Equal(SnapCeilCharBoundary(s, 1), 3)
+	t.Equal(SnapFloorCharBoundary(s, 8), 6)
+	t.Equal(SnapCeilCharBoundary(s, 8), 10)
+
+	// Mid-codepoint cursor offset MUST be rejected with NotCharBoundary
+	var eng = ImeEngine.New()
+	match eng.UpdatePreedit(s, 1, 3) {
+		.Ok(_) => t.Fail("expected NotCharBoundary error")
+		.Err(e) => t.Assert(e.kind.Eq(.NotCharBoundary))
+	}
+	match eng.UpdatePreedit(s, 3, 7) {
+		.Ok(_) => t.Fail("expected NotCharBoundary error for emoji split")
+		.Err(e) => t.Assert(e.kind.Eq(.NotCharBoundary))
+	}
+	// Valid char boundaries succeed
+	match eng.UpdatePreedit(s, 3, 6) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("valid CJK boundary failed: " + e.ToString())
+	}
+
+	// Reject malformed UTF-8 byte sequences (overlong & surrogate)
+	let overlong: List[U8] = [0xC0u8, 0xAFu8]
+	t.Assert(!IsValidUtf8Bytes(overlong.AsSlice()))
+	let surrogate: List[U8] = [0xEDu8, 0xA0u8, 0x80u8]
+	t.Assert(!IsValidUtf8Bytes(surrogate.AsSlice()))
+}
+
+@Test
+fun TestCandidatePaginationAndSelection(t: ^testing.Test) {
+	var eng = ImeEngine.WithConfig(.CommitPreedit, 3)
+	match eng.UpdatePreedit("shi", 3, 3) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	let cands: List[ImeCandidate] = [
+		ImeCandidate.New("是", "1"), ImeCandidate.New("时", "2"), ImeCandidate.New("事", "3"),
+		ImeCandidate.New("市", "4"), ImeCandidate.New("世", "5"),
+	]
+	match eng.ProcessEvent(ImeEvent.UpdateCandidates{ candidates: cands }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Equal(eng.Candidates().Len(), 5)
+	t.Equal(eng.Candidates().PageCount(), 2)
+	t.Equal(eng.Candidates().CurrentPage(), 0)
+	t.Equal(eng.Candidates().VisiblePage().Len(), 3)
+
+	// Next page -> page 1 (items "市", "世")
+	match eng.ProcessEvent(.NextCandidatePage) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Equal(eng.Candidates().CurrentPage(), 1)
+	t.Equal(eng.Candidates().VisiblePage().Len(), 2)
+
+	// Select index 1 on page 1 -> "世"
+	let act = match eng.ProcessEvent(ImeEvent.SelectCandidate{ offsetInPage: 1 }) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match act {
+		.Committed{ text } => t.Equal(text, "世")
+		_ => t.Fail("expected Committed for candidate selection")
+	}
+	t.Assert(eng.Candidates().IsEmpty())
+}
+
+@Test
+fun TestDeadKeySequences(t: ^testing.Test) {
+	var eng = ImeEngine.New()
+
+	// ´ + e -> é
+	match eng.ProcessEvent(ImeEvent.DeadKey{ accent: "´" }) {
+		.Ok(.PreeditUpdated{ preedit }) => t.Equal(preedit.text, "´")
+		_ => t.Fail("expected dead-key preedit")
+	}
+	t.Assert(eng.IsComposing())
+	match eng.ProcessEvent(ImeEvent.KeyText{ text: "e" }) {
+		.Ok(.Committed{ text }) => t.Equal(text, "é")
+		_ => t.Fail("expected é commit")
+	}
+	t.Assert(eng.Phase().Eq(.Committed))
+
+	// ~ + n -> ñ
+	match eng.ProcessEvent(ImeEvent.DeadKey{ accent: "~" }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match eng.ProcessEvent(ImeEvent.KeyText{ text: "n" }) {
+		.Ok(.Committed{ text }) => t.Equal(text, "ñ")
+		_ => t.Fail("expected ñ commit")
+	}
+
+	// Unmapped dead-key sequence emits both characters (`^` + `q` -> `^q`)
+	match eng.ProcessEvent(ImeEvent.DeadKey{ accent: "^" }) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match eng.ProcessEvent(ImeEvent.KeyText{ text: "q" }) {
+		.Ok(.Committed{ text }) => t.Equal(text, "^q")
+		_ => t.Fail("expected ^q fallback commit")
+	}
+}
+
+@Test
+fun TestFocusLossPolicies(t: ^testing.Test) {
+	// CommitPreedit
+	var engCommit = ImeEngine.WithConfig(.CommitPreedit, 9)
+	match engCommit.UpdatePreedit("测试", 6, 6) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match engCommit.ProcessEvent(.FocusLost) {
+		.Ok(.Committed{ text }) => t.Equal(text, "测试")
+		_ => t.Fail("expected CommitPreedit policy to commit")
+	}
+
+	// CancelPreedit
+	var engCancel = ImeEngine.WithConfig(.CancelPreedit, 9)
+	match engCancel.UpdatePreedit("测试", 6, 6) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match engCancel.ProcessEvent(.FocusLost) {
+		.Ok(.Cancelled) => {}
+		_ => t.Fail("expected CancelPreedit policy to cancel")
+	}
+	t.Assert(engCancel.Preedit().IsEmpty())
+
+	// KeepComposing
+	var engKeep = ImeEngine.WithConfig(.KeepComposing, 9)
+	match engKeep.UpdatePreedit("测试", 6, 6) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match engKeep.ProcessEvent(.FocusLost) {
+		.Ok(.None) => {}
+		_ => t.Fail("expected KeepComposing policy to return None")
+	}
+	t.Assert(engKeep.IsComposing())
+	t.Equal(engKeep.Preedit().text, "测试")
+}
+
+@Test
+fun TestMockHostBridgeAndFaultInjection(t: ^testing.Test) {
+	var eng = ImeEngine.New()
+	var bridge = MockImeHostBridge.New()
+
+	match eng.Enable(var bridge) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Assert(bridge.IsEnabled())
+	t.Assert(eng.IsEnabled())
+	t.Equal(bridge.EnableCount(), 1)
+
+	let rect = ImeCursorRect.New(120 as I32, 48 as I32, 2 as I32, 18 as I32)
+	match eng.SyncCursorRect(var bridge, rect) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	t.Assert(bridge.CursorRect().Eq(rect))
+	t.Equal(bridge.RectHistory().Len(), 1)
+
+	// Invalid negative cursor rect rejected before calling host
+	let badRect = ImeCursorRect.New(0 as I32, 0 as I32, -1 as I32, 10 as I32)
+	match eng.SyncCursorRect(var bridge, badRect) {
+		.Ok(_) => t.Fail("expected InvalidCursorRect")
+		.Err(e) => t.Assert(e.kind.Eq(.InvalidCursorRect))
+	}
+
+	// Queue events and drain via PollAndProcess
+	bridge.PushEvent(ImeEvent.Preedit{ text: "zhong"; cursorStart: 5; cursorEnd: 5 })
+	bridge.PushEvent(ImeEvent.Commit{ text: "中" })
+	let actions = match eng.PollAndProcess(var bridge) {
+		.Ok(a) => a
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(actions.Len(), 2)
+	t.Assert(eng.Phase().Eq(.Committed))
+
+	// Fault injection
+	bridge.InjectFailure("disable")
+	match eng.Disable(var bridge) {
+		.Ok(_) => t.Fail("expected injected BridgeFailure")
+		.Err(e) => t.Assert(e.kind.Eq(.BridgeFailure))
+	}
+	match eng.Disable(var bridge) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("second disable should succeed: " + e.ToString())
+	}
+	t.Assert(!bridge.IsEnabled())
+	t.Equal(bridge.DisableCount(), 1)
+}
+
+@Test
+fun TestDocumentSplicingCjkAndEmoji(t: ^testing.Test) {
+	// "前缀🚀后缀" -> "前缀"=6B, "🚀"=4B, "后缀"=6B -> total 16B
+	let doc = "前缀🚀后缀"
+	let pre = match ImePreedit.New("输入法", 3, 6) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	// Replace "🚀" [6, 10] with active preedit "输入法"
+	let spliced = match SplicePreedit(doc, 6, 10, pre) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(spliced.text, "前缀输入法后缀")
+	t.Assert(IsValidUtf8(spliced.text))
+	t.Equal(spliced.insertedStartByte, 6)
+	t.Equal(spliced.insertedEndByte, 15)
+	t.Equal(spliced.caretStartByte, 9)
+	t.Equal(spliced.caretEndByte, 12)
+
+	// Attempting to splice inside "🚀" (byte 7) must fail cleanly
+	match SplicePreedit(doc, 7, 10, pre) {
+		.Ok(_) => t.Fail("expected NotCharBoundary when splitting emoji")
+		.Err(e) => t.Assert(e.kind.Eq(.NotCharBoundary))
+	}
+
+	// Final commit replacing [6, 10] with "🎉完成"
+	let com = match ImeCommit.New("🎉完成") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let committed = match ApplyCommit(doc, 6, 10, com) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(committed.text, "前缀🎉完成后缀")
+	t.Assert(IsValidUtf8(committed.text))
+	t.Equal(committed.caretStartByte, 16)
+	t.Equal(committed.caretEndByte, 16)
+}

@@ -1,0 +1,48 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchImePreeditUpdateCommit(b: ^testing.Bench) {
+	let eng = box ImeEngine.New()
+	let baseDoc = "文档前缀🚀中间内容后缀"
+	b.Iter { =>
+		match eng.UpdatePreedit("z", 1, 1) {
+			.Ok(_) => {}
+			.Err(_) => panic "preedit 1 failed"
+		}
+		match eng.UpdatePreedit("zh", 2, 2) {
+			.Ok(_) => {}
+			.Err(_) => panic "preedit 2 failed"
+		}
+		match eng.UpdatePreedit("zhong", 5, 5) {
+			.Ok(_) => {}
+			.Err(_) => panic "preedit 3 failed"
+		}
+		match eng.UpdatePreedit("中文输入", 6, 12) {
+			.Ok(_) => {}
+			.Err(_) => panic "preedit 4 failed"
+		}
+		let spliced = match SplicePreedit(baseDoc, 16, 16, eng.Preedit()) {
+			.Ok(s) => s
+			.Err(_) => panic "splice failed"
+		}
+		let committed = match eng.CommitText("中文输入法") {
+			.Ok(a) => a
+			.Err(_) => panic "commit failed"
+		}
+		let com = match ImeCommit.New("中文输入法") {
+			.Ok(c) => c
+			.Err(_) => panic "commit wrap failed"
+		}
+		let done = match ApplyCommit(baseDoc, 16, 16, com) {
+			.Ok(s) => s
+			.Err(_) => panic "apply commit failed"
+		}
+		eng.Acknowledge()
+		match committed {
+			.Committed{ text } => b.Keep(spliced.text.Len() + done.text.Len() + text.Len())
+			_ => b.Keep(0)
+		}
+	}
+}

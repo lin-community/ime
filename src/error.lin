@@ -1,0 +1,85 @@
+//! Typed error definitions for `ime-core`.
+
+/// Error categories returned by IME composition, host bridge, and splicing operations.
+pub enum ImeErrorKind {
+	InvalidUtf8
+	NotCharBoundary
+	OutOfBounds
+	InvalidCursorRect
+	InvalidState
+	InvalidArgument
+	BridgeFailure
+	LimitExceeded
+}
+
+def ImeErrorKind {
+	/// Structural equality for `ImeErrorKind`.
+	pub fun Eq(self, other: ImeErrorKind) -> Bool {
+		match self {
+			.InvalidUtf8 => match other {
+				.InvalidUtf8 => true
+				_ => false
+			}
+			.NotCharBoundary => match other {
+				.NotCharBoundary => true
+				_ => false
+			}
+			.OutOfBounds => match other {
+				.OutOfBounds => true
+				_ => false
+			}
+			.InvalidCursorRect => match other {
+				.InvalidCursorRect => true
+				_ => false
+			}
+			.InvalidState => match other {
+				.InvalidState => true
+				_ => false
+			}
+			.InvalidArgument => match other {
+				.InvalidArgument => true
+				_ => false
+			}
+			.BridgeFailure => match other {
+				.BridgeFailure => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+		}
+	}
+
+	/// Human-readable error kind identifier.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidUtf8 => "InvalidUtf8"
+			.NotCharBoundary => "NotCharBoundary"
+			.OutOfBounds => "OutOfBounds"
+			.InvalidCursorRect => "InvalidCursorRect"
+			.InvalidState => "InvalidState"
+			.InvalidArgument => "InvalidArgument"
+			.BridgeFailure => "BridgeFailure"
+			.LimitExceeded => "LimitExceeded"
+		}
+	}
+}
+
+/// Structured error returned by fallible `ime-core` operations.
+pub struct ImeError {
+	pub kind: ImeErrorKind
+	pub message: String
+}
+
+def ImeError {
+	/// Constructs a new `ImeError`.
+	pub fun New(kind: ImeErrorKind, message: String) -> ImeError {
+		ImeError{ kind: kind; message: message }
+	}
+
+	/// Formats this error as `"<Kind>: <message>"`.
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}

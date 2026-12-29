@@ -1,0 +1,82 @@
+//! UTF-8 safe document buffer splicing helpers for live IME preedit preview and final commits.
+
+/// Result of splicing an active IME preedit or committed text into an underlying UTF-8 document.
+pub struct SplicedDocument {
+	/// Full resulting UTF-8 document text.
+	pub text: String
+	/// Byte offset in `text` where the inserted preedit/commit starts.
+	pub insertedStartByte: I64
+	/// Byte offset in `text` where the inserted preedit/commit ends.
+	pub insertedEndByte: I64
+	/// Absolute caret/selection start byte offset within `text`.
+	pub caretStartByte: I64
+	/// Absolute caret/selection end byte offset within `text`.
+	pub caretEndByte: I64
+}
+
+fun AppendByteRange(sb: StringBuilder, bs: Slice[U8], start: I64, end: I64) {
+	var i = start
+	for i < end {
+		sb.AppendByte(bs[i])
+		i += 1
+	}
+}
+
+/// Splices an active `ImePreedit` into `doc` replacing the UTF-8 char-boundary range
+/// `[anchorByte, replaceEndByte]` without corrupting multi-byte CJK or Emoji codepoints.
+pub fun SplicePreedit(
+	doc: String,
+	anchorByte: I64,
+	replaceEndByte: I64,
+	preedit: ImePreedit,
+) -> SplicedDocument ! ImeError {
+	try ValidateRange(doc, anchorByte, replaceEndByte)
+	try ValidateRange(preedit.text, preedit.cursorStart, preedit.cursorEnd)
+
+	let docBytes = doc.Bytes()
+	let preBytes = preedit.text.Bytes()
+	let totalLen = anchorByte + preBytes.Len() + (docBytes.Len() - replaceEndByte)
+	let sb = StringBuilder.WithCapacity(totalLen)
+	AppendByteRange(sb, docBytes, 0, anchorByte)
+	AppendByteRange(sb, preBytes, 0, preBytes.Len())
+	AppendByteRange(sb, docBytes, replaceEndByte, docBytes.Len())
+
+	.Ok(SplicedDocument{
+		text: sb.Build()
+		insertedStartByte: anchorByte
+		insertedEndByte: anchorByte + preBytes.Len()
+		caretStartByte: anchorByte + preedit.cursorStart
+		caretEndByte: anchorByte + preedit.cursorEnd
+	})
+}
+
+/// Applies a final `ImeCommit` into `doc` replacing `[anchorByte, replaceEndByte]` and placing
+/// the collapsed caret immediately after the committed UTF-8 bytes.
+pub fun ApplyCommit(
+	doc: String,
+	anchorByte: I64,
+	replaceEndByte: I64,
+	commit: ImeCommit,
+) -> SplicedDocument ! ImeError {
+	try ValidateRange(doc, anchorByte, replaceEndByte)
+	if !IsValidUtf8(commit.text) {
+		return .Err(ImeError.New(.InvalidUtf8, "commit text is not valid UTF-8"))
+	}
+
+	let docBytes = doc.Bytes()
+	let comBytes = commit.text.Bytes()
+	let totalLen = anchorByte + comBytes.Len() + (docBytes.Len() - replaceEndByte)
+	let sb = StringBuilder.WithCapacity(totalLen)
+	AppendByteRange(sb, docBytes, 0, anchorByte)
+	AppendByteRange(sb, comBytes, 0, comBytes.Len())
+	AppendByteRange(sb, docBytes, replaceEndByte, docBytes.Len())
+
+	let endPos = anchorByte + comBytes.Len()
+	.Ok(SplicedDocument{
+		text: sb.Build()
+		insertedStartByte: anchorByte
+		insertedEndByte: endPos
+		caretStartByte: endPos
+		caretEndByte: endPos
+	})
+}
