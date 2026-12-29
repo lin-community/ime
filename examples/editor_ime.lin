@@ -1,0 +1,73 @@
+//! Example: Deterministic IME composition with UTF-8 splicing, dead keys,
+//! candidate pagination, and MockImeHostBridge.
+//!
+//! Run from the package root:
+//!   lin run examples/editor_ime.lin
+
+import ime
+
+pub fun Main() -> I64 {
+	var eng = ime.ImeEngine.New()
+	var bridge = ime.MockImeHostBridge.New()
+
+	match eng.Enable(var bridge) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("Enable failed: " + e.ToString())
+			return 1
+		}
+	}
+	match eng.SyncCursorRect(var bridge, ime.ImeCursorRect.New(80 as I32, 24 as I32, 2 as I32, 18 as I32)) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("SyncCursorRect failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	// Live preedit spliced into a CJK + Emoji document without splitting codepoints.
+	_ = match eng.UpdatePreedit("输入法", 0, 9) {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("UpdatePreedit failed: " + e.ToString())
+			return 1
+		}
+	}
+	let preview = match ime.SplicePreedit("前缀🚀后缀", 6, 10, eng.Preedit()) {
+		.Ok(s) => s
+		.Err(e) => {
+			Println("SplicePreedit failed: " + e.ToString())
+			return 1
+		}
+	}
+	Println("preview=${preview.text} caret=[${preview.caretStartByte}..${preview.caretEndByte}]")
+
+	// Commit final text and apply dead-key composition ('´' + 'e' -> 'é').
+	_ = match eng.CommitText("中文") {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("CommitText failed: " + e.ToString())
+			return 1
+		}
+	}
+	_ = match eng.ProcessEvent(.DeadKey{ accent: "´" }) {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("DeadKey failed: " + e.ToString())
+			return 1
+		}
+	}
+	let dk2 = match eng.ProcessEvent(.KeyText{ text: "e" }) {
+		.Ok(a) => a
+		.Err(e) => {
+			Println("KeyText failed: " + e.ToString())
+			return 1
+		}
+	}
+	let committed = match dk2 {
+		.Committed{ text } => text
+		_ => ""
+	}
+	Println("phase=${eng.Phase().ToString()} composed=${committed}")
+	0
+}

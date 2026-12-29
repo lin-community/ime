@@ -1,0 +1,116 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `ime`
+Dependency-inversion bridge trait (`ImeHostBridge`) and deterministic `MockImeHostBridge`.
+- `pub trait ImeHostBridge { fun SetCursorRect(var self, rect: ImeCursorRect) -> Result[Unit,ImeError] fun EnableIme(var self) -> Result[Unit,ImeError] fun DisableIme(var self) -> Result[Unit,ImeError] fun PollEvents(var self) -> Result[List[ImeEvent],ImeError] }` — Dependency-inversion contract connecting `ImeEngine` to a host OS / windowing backend
+- `pub struct MockImeHostBridge { /* private fields */ }` — Deterministic in-memory mock implementation of `ImeHostBridge` for headless tests and editors.
+- `pub fun MockImeHostBridge.New() -> MockImeHostBridge` — Creates a disabled mock host bridge with an empty event queue.
+- `pub fun MockImeHostBridge.IsEnabled(self) -> Bool` — Returns whether IME is currently enabled on the mock host.
+- `pub fun MockImeHostBridge.CursorRect(self) -> ImeCursorRect` — Returns the most recently set cursor rectangle.
+- `pub fun MockImeHostBridge.RectHistory(self) -> List[ImeCursorRect]` — Returns all cursor rectangles recorded via `SetCursorRect`.
+- `pub fun MockImeHostBridge.EnableCount(self) -> I64` — Number of times `EnableIme` succeeded.
+- `pub fun MockImeHostBridge.DisableCount(self) -> I64` — Number of times `DisableIme` succeeded.
+- `pub fun MockImeHostBridge.PushEvent(var self, ev: ImeEvent)` — Enqueues a synthetic `ImeEvent` to be returned by the next `PollEvents` call.
+- `pub fun MockImeHostBridge.InjectFailure(var self, op: String)` — Injects a one-shot bridge error on the next call to `op` (`"set_cursor_rect"`, `"enable"`, `"disable"`, or `"poll"`).
+- `pub fun MockImeHostBridge.SetCursorRect(var self, rect: ImeCursorRect) -> Result[Unit,ImeError]`
+- `pub fun MockImeHostBridge.EnableIme(var self) -> Result[Unit,ImeError]`
+- `pub fun MockImeHostBridge.DisableIme(var self) -> Result[Unit,ImeError]`
+- `pub fun MockImeHostBridge.PollEvents(var self) -> Result[List[ImeEvent],ImeError]`
+- `pub struct DeadKeyRule { pub accent: String pub base: String pub composed: String }` — Mapping rule for a dead-key sequence (`accent` + `base` -> `composed`).
+- `pub struct DeadKeyTable { /* private fields */ }` — Deterministic dead-key composer supporting built-in Latin accents and custom rules.
+- `pub fun DeadKeyTable.Empty() -> DeadKeyTable` — Constructs an empty dead-key table.
+- `pub fun DeadKeyTable.Default() -> DeadKeyTable` — Constructs the default table covering acute (`´`), grave (`` ` ``), circumflex (`^`),
+- `pub fun DeadKeyTable.Add(var self, accent: String, base: String, composed: String)` — Registers or overrides a `(accent, base) -> composed` dead-key rule.
+- `pub fun DeadKeyTable.Compose(self, accent: String, base: String) -> Option[String]` — Resolves `(accent, base)`. Returns `Some(composed)` if matched, or `None` if unmapped.
+- `pub fun DeadKeyTable.Len(self) -> I64` — Returns the number of registered dead-key rules.
+- `pub struct ImeEngine { /* private fields */ }` — Deterministic IME composition engine supporting UTF-8 preedit, candidate pagination,
+- `pub fun ImeEngine.New() -> ImeEngine` — Creates a new `ImeEngine` in `Idle` phase with default dead-key table, page size 9,
+- `pub fun ImeEngine.WithConfig(policy: FocusLossPolicy, pageSize: I64) -> ImeEngine` — Creates an `ImeEngine` with explicit focus-loss policy and candidate page size.
+- `pub fun ImeEngine.Phase(self) -> CompositionPhase` — Current lifecycle phase.
+- `pub fun ImeEngine.IsComposing(self) -> Bool` — Returns `true` when currently composing (preedit or pending dead-key active).
+- `pub fun ImeEngine.Preedit(self) -> ImePreedit` — Current active preedit payload.
+- `pub fun ImeEngine.LastCommit(self) -> Option[String]` — Most recently committed text (present when phase is `Committed`).
+- `pub fun ImeEngine.Candidates(self) -> ImeCandidateState` — Current candidate list pagination snapshot.
+- `pub fun ImeEngine.PendingDeadKey(self) -> Option[String]` — Active pending dead-key accent, if any.
+- `pub fun ImeEngine.FocusLossPolicy(self) -> FocusLossPolicy` — Current focus-loss policy.
+- `pub fun ImeEngine.SetFocusLossPolicy(var self, policy: FocusLossPolicy)` — Updates the focus-loss policy.
+- `pub fun ImeEngine.SetDeadKeyTable(var self, table: DeadKeyTable)` — Replaces the dead-key composition table.
+- `pub fun ImeEngine.CursorRect(self) -> ImeCursorRect` — Last cursor rectangle synchronized through this engine.
+- `pub fun ImeEngine.IsEnabled(self) -> Bool` — Whether IME is currently enabled.
+- `pub fun ImeEngine.Acknowledge(var self)` — Acknowledges a terminal `Committed` or `Cancelled` phase, returning the engine to `Idle`.
+- `pub fun ImeEngine.Reset(var self)` — Resets all composition state back to `Idle`.
+- `pub fun ImeEngine.Enable[B](var self, var bridge: B) -> Result[Unit,ImeError]` — Enables IME via the supplied host bridge.
+- `pub fun ImeEngine.Disable[B](var self, var bridge: B) -> Result[ImeAction,ImeError]` — Disables IME via the supplied host bridge and applies focus-loss cleanup if composing.
+- `pub fun ImeEngine.SyncCursorRect[B](var self, var bridge: B, rect: ImeCursorRect) -> Result[Unit,ImeError]` — Validates and forwards a cursor rectangle update to the host bridge.
+- `pub fun ImeEngine.PollAndProcess[B](var self, var bridge: B) -> Result[List[ImeAction],ImeError]` — Polls all pending events from `bridge` and processes them deterministically in order.
+- `pub fun ImeEngine.ProcessEvent(var self, ev: ImeEvent) -> Result[ImeAction,ImeError]` — Processes a single normalized `ImeEvent` through the deterministic state machine.
+- `pub fun ImeEngine.UpdatePreedit(var self, text: String, cursorStart: I64, cursorEnd: I64) -> Result[ImeAction,ImeError]` — Updates preedit text and selection offsets (validating strict UTF-8 char boundaries).
+- `pub fun ImeEngine.CommitText(var self, text: String) -> Result[ImeAction,ImeError]` — Commits UTF-8 text and clears preedit, dead-key, and candidate state.
+- `pub fun ImeEngine.CommitSelectedCandidate(var self) -> Result[ImeAction,ImeError]` — Commits the currently selected candidate, or returns `InvalidState` if no candidate exists.
+- `pub fun ImeEngine.CancelComposition(var self) -> ImeAction` — Cancels active composition, clearing preedit, dead-key, and candidates.
+- `pub enum ImeErrorKind { InvalidUtf8 NotCharBoundary OutOfBounds InvalidCursorRect InvalidState InvalidArgument BridgeFailure LimitExceeded }` — Error categories returned by IME composition, host bridge, and splicing operations.
+- `pub fun ImeErrorKind.Eq(self, other: ImeErrorKind) -> Bool` — Structural equality for `ImeErrorKind`.
+- `pub fun ImeErrorKind.ToString(self) -> String` — Human-readable error kind identifier.
+- `pub struct ImeError { pub kind: ImeErrorKind pub message: String }` — Structured error returned by fallible `ime` operations.
+- `pub fun ImeError.New(kind: ImeErrorKind, message: String) -> ImeError` — Constructs a new `ImeError`.
+- `pub fun ImeError.ToString(self) -> String` — Formats this error as `"<Kind>: <message>"`.
+- `pub struct SplicedDocument { pub text: String pub insertedStartByte: I64 pub insertedEndByte: I64 pub caretStartByte: I64 pub caretEndByte: I64 }` — Result of splicing an active IME preedit or committed text into an underlying UTF-8 document.
+- `pub fun SplicePreedit(doc: String, anchorByte: I64, replaceEndByte: I64, preedit: ImePreedit) -> Result[SplicedDocument,ImeError]` — Splices an active `ImePreedit` into `doc` replacing the UTF-8 char-boundary range
+- `pub fun ApplyCommit(doc: String, anchorByte: I64, replaceEndByte: I64, commit: ImeCommit) -> Result[SplicedDocument,ImeError]` — Applies a final `ImeCommit` into `doc` replacing `[anchorByte, replaceEndByte]` and placing
+- `pub const MAX_PREEDIT_BYTES: I64` — Maximum allowed preedit byte length (64 KiB) to guard against abusive IME input.
+- `pub const MAX_CANDIDATES: I64` — Maximum allowed candidate list entries per update.
+- `pub struct ImeCursorRect { pub x: I32 pub y: I32 pub width: I32 pub height: I32 }` — IME candidate / caret rectangle in logical window coordinates (matches `window.ImeCursorRect`).
+- `pub fun ImeCursorRect.New(x: I32, y: I32, width: I32, height: I32) -> ImeCursorRect` — Constructs an `ImeCursorRect` with logical `(x, y, width, height)`.
+- `pub fun ImeCursorRect.Validate(self) -> Result[Unit,ImeError]` — Validates non-negative dimensions (`width >= 0 && height >= 0`).
+- `pub fun ImeCursorRect.Eq(self, other: ImeCursorRect) -> Bool` — Structural equality.
+- `pub struct ImePreedit { pub text: String pub cursorStart: I64 pub cursorEnd: I64 }` — Active preedit payload (matches `window.WindowEvent.ImePreedit` fields).
+- `pub fun ImePreedit.New(text: String, cursorStart: I64, cursorEnd: I64) -> Result[ImePreedit,ImeError]` — Creates a validated `ImePreedit` value.
+- `pub fun ImePreedit.Empty() -> ImePreedit` — Returns an empty preedit.
+- `pub fun ImePreedit.IsEmpty(self) -> Bool` — Returns `true` when preedit text is empty.
+- `pub struct ImeCommit { pub text: String }` — Committed text payload (matches `window.WindowEvent.ImeCommit` fields).
+- `pub fun ImeCommit.New(text: String) -> Result[ImeCommit,ImeError]` — Creates a validated `ImeCommit` value.
+- `pub struct ImeCandidate { pub text: String pub annotation: String }` — Single IME candidate entry displayed in a candidate popup window.
+- `pub fun ImeCandidate.New(text: String, annotation: String) -> ImeCandidate` — Constructs a candidate with text and optional annotation/label.
+- `pub struct ImeCandidateState { pub items: List[ImeCandidate] pub pageSize: I64 pub selectedIndex: I64 }` — Paginated candidate list state.
+- `pub fun ImeCandidateState.New(pageSize: I64) -> ImeCandidateState` — Creates an empty candidate state with the given page size (clamped to `[1, 20]`).
+- `pub fun ImeCandidateState.Len(self) -> I64` — Total number of candidates.
+- `pub fun ImeCandidateState.IsEmpty(self) -> Bool` — Returns `true` when there are no candidates.
+- `pub fun ImeCandidateState.PageCount(self) -> I64` — Total number of pages (`0` when empty).
+- `pub fun ImeCandidateState.CurrentPage(self) -> I64` — Current 0-based page index derived from `selectedIndex`.
+- `pub fun ImeCandidateState.VisiblePage(self) -> List[ImeCandidate]` — Returns the candidates visible on the current page.
+- `pub fun ImeCandidateState.Selected(self) -> Option[ImeCandidate]` — Returns the currently highlighted candidate, if any.
+- `pub fun ImeCandidateState.SetItems(var self, items: List[ImeCandidate]) -> Result[Unit,ImeError]` — Replaces candidate items and resets selection to `0`.
+- `pub fun ImeCandidateState.Clear(var self)` — Clears all candidates and resets selection.
+- `pub fun ImeCandidateState.NextCandidate(var self) -> Bool` — Moves selection to the next candidate (wraps to `0`).
+- `pub fun ImeCandidateState.PrevCandidate(var self) -> Bool` — Moves selection to the previous candidate (wraps to `n - 1`).
+- `pub fun ImeCandidateState.NextPage(var self) -> Bool` — Advances to the first item of the next page (clamps at last page).
+- `pub fun ImeCandidateState.PrevPage(var self) -> Bool` — Moves to the first item of the previous page (clamps at page 0).
+- `pub fun ImeCandidateState.SelectOnPage(var self, offsetInPage: I64) -> Option[ImeCandidate]` — Selects a 0-based item index relative to the current page (e.g. number keys `1..9` -> `0..8`).
+- `pub enum FocusLossPolicy { CommitPreedit CancelPreedit KeepComposing }` — Policy applied when the active text input loses window/widget focus during composition.
+- `pub enum CompositionPhase { Idle Composing Committed Cancelled }` — Deterministic lifecycle state of the IME composition engine.
+- `pub fun CompositionPhase.Eq(self, other: CompositionPhase) -> Bool` — Structural equality for `CompositionPhase`.
+- `pub fun CompositionPhase.ToString(self) -> String` — Human-readable phase name.
+- `pub enum ImeEvent { Preedit(String, I64, I64) Commit(String) Cancel UpdateCandidates(List[ImeCandidate]) SelectCandidate(I64) NextCandidate PrevCandidate NextCandidatePage PrevCandidatePage DeadKey(String) KeyText(String) FocusLost }` — Normalized IME input events emitted by a host platform bridge or mock driver.
+- `pub enum ImeAction { None PreeditUpdated(ImePreedit) Committed(String) Cancelled CandidatesUpdated(I64, I64) }` — Result action produced by processing an `ImeEvent` through `ImeEngine`.
+- `pub fun IsUtf8Continuation(b: U8) -> Bool` — Returns `true` if `b` is a UTF-8 continuation byte (`10xxxxxx`).
+- `pub fun IsValidUtf8Bytes(bytes: Slice[U8]) -> Bool` — Validates that `bytes` contains strictly well-formed RFC 3629 UTF-8 (rejecting overlongs and UTF-16 surrogates).
+- `pub fun IsValidUtf8(s: String) -> Bool` — Validates that `s` contains strictly well-formed RFC 3629 UTF-8.
+- `pub fun IsCharBoundary(s: String, byteOffset: I64) -> Bool` — Returns `true` if `byteOffset` is a valid UTF-8 character boundary in `s` (`0` and `s.Len()` are always valid).
+- `pub fun SnapFloorCharBoundary(s: String, byteOffset: I64) -> I64` — Snaps `byteOffset` down to the nearest valid UTF-8 character boundary within `[0, s.Len()]`.
+- `pub fun SnapCeilCharBoundary(s: String, byteOffset: I64) -> I64` — Snaps `byteOffset` up to the nearest valid UTF-8 character boundary within `[0, s.Len()]`.
+- `pub fun CountCodepoints(s: String) -> I64` — Counts Unicode scalar values (codepoints) in a valid UTF-8 string.
+- `pub fun ValidateRange(s: String, start: I64, end: I64) -> Result[Unit,ImeError]` — Validates that `s` is valid UTF-8 and `[start, end]` are ordered UTF-8 char boundaries.
+

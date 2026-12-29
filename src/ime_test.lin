@@ -342,3 +342,116 @@ fun TestDocumentSplicingCjkAndEmoji(t: ^testing.Test) {
 	t.Equal(committed.caretStartByte, 16)
 	t.Equal(committed.caretEndByte, 16)
 }
+
+@Test
+fun TestUtf8MalformedSequencesAndBoundarySnapping(t: ^testing.Test) {
+	// Overlong 2-byte ASCII (0xC0 0xAF), UTF-16 surrogate (0xED 0xA0 0x80), truncated 3-byte, lone continuation.
+	let overlong = String.FromBytes([0xC0u8, 0xAFu8].AsSlice())
+	let surrogate = String.FromBytes([0xEDu8, 0xA0u8, 0x80u8].AsSlice())
+	let trunc3 = String.FromBytes([0xE4u8, 0xB8u8].AsSlice())
+	let loneCont = String.FromBytes([0x80u8].AsSlice())
+	t.Assert(!IsValidUtf8(overlong))
+	t.Assert(!IsValidUtf8(surrogate))
+	t.Assert(!IsValidUtf8(trunc3))
+	t.Assert(!IsValidUtf8(loneCont))
+
+	// Invalid UTF-8 rejected in preedit and commit.
+	var eng = ImeEngine.New()
+	match eng.UpdatePreedit(surrogate, 0, 0) {
+		.Ok(_) => t.Fail("expected InvalidUtf8 on surrogate preedit")
+		.Err(e) => t.Assert(e.kind.Eq(.InvalidUtf8))
+	}
+	match eng.CommitText(overlong) {
+		.Ok(_) => t.Fail("expected InvalidUtf8 on overlong commit")
+		.Err(e) => t.Assert(e.kind.Eq(.InvalidUtf8))
+	}
+
+	// SnapFloorCharBoundary / SnapCeilCharBoundary around CJK (3B) + Emoji (4B).
+	let s = "中🚀a" // bytes: [0..3]="中", [3..7]="🚀", [7..8]="a"
+	t.Equal(SnapFloorCharBoundary(s, -5), 0)
+	t.Equal(SnapFloorCharBoundary(s, 1), 0)
+	t.Equal(SnapFloorCharBoundary(s, 2), 0)
+	t.Equal(SnapFloorCharBoundary(s, 3), 3)
+	t.Equal(SnapFloorCharBoundary(s, 5), 3)
+	t.Equal(SnapFloorCharBoundary(s, 99), 8)
+
+	t.Equal(SnapCeilCharBoundary(s, -5), 0)
+	t.Equal(SnapCeilCharBoundary(s, 1), 3)
+	t.Equal(SnapCeilCharBoundary(s, 3), 3)
+	t.Equal(SnapCeilCharBoundary(s, 4), 7)
+	t.Equal(SnapCeilCharBoundary(s, 99), 8)
+}
+
+@Test
+fun TestFocusLossPoliciesAndDeadKeyEdges(t: ^testing.Test) {
+	// CommitPreedit policy commits active preedit on FocusLost.
+	var engCommit = ImeEngine.WithConfig(.CommitPreedit, 5)
+	_ = engCommit.UpdatePreedit("测试", 0, 6)
+	match engCommit.ProcessEvent(.FocusLost) {
+		.Ok(.Committed{ text }) => t.Equal(text, "测试")
+		_ => t.Fail("expected FocusLost to commit preedit")
+	}
+
+	// CancelPreedit policy cancels active preedit on FocusLost.
+	var engCancel = ImeEngine.WithConfig(.CancelPreedit, 5)
+	_ = engCancel.UpdatePreedit("测试", 0, 6)
+	match engCancel.ProcessEvent(.FocusLost) {
+		.Ok(.Cancelled) => t.Assert(engCancel.Phase().Eq(.Cancelled))
+		_ => t.Fail("expected FocusLost to cancel preedit")
+	}
+
+	// KeepComposing policy preserves preedit across FocusLost.
+	var engKeep = ImeEngine.WithConfig(.KeepComposing, 5)
+	_ = engKeep.UpdatePreedit("保持", 0, 6)
+	match engKeep.ProcessEvent(.FocusLost) {
+		.Ok(.None) => {
+			t.Assert(engKeep.IsComposing())
+			t.Equal(engKeep.Preedit().text, "保持")
+		}
+		_ => t.Fail("expected KeepComposing to keep preedit")
+	}
+
+	// Dead-key unknown base falls back cleanly; custom rule overrides cleanly.
+	var custom = DeadKeyTable.Default()
+	custom.Add("^", "x", "x̂")
+	var engDk = ImeEngine.New()
+	engDk.SetDeadKeyTable(custom)
+	_ = engDk.ProcessEvent(.DeadKey{ accent: "^" })
+	t.Assert(engDk.PendingDeadKey().IsSome())
+	match engDk.ProcessEvent(.KeyText{ text: "x" }) {
+		.Ok(.Committed{ text }) => t.Equal(text, "x̂")
+		_ => t.Fail("expected custom dead-key composition")
+	}
+	// Cancel while pending dead-key clears it.
+	_ = engDk.ProcessEvent(.DeadKey{ accent: "~" })
+	_ = engDk.CancelComposition()
+	t.Assert(engDk.PendingDeadKey().IsNone())
+	t.Assert(engDk.Phase().Eq(.Cancelled))
+}
+
+@Test
+fun TestCandidatePaginationAndOutOfBoundsSelection(t: ^testing.Test) {
+	var eng = ImeEngine.WithConfig(.CommitPreedit, 3)
+	let cands: List[ImeCandidate] = [
+		ImeCandidate.New("一", ""), ImeCandidate.New("二", ""), ImeCandidate.New("三", ""),
+		ImeCandidate.New("四", ""), ImeCandidate.New("五", ""),
+	]
+	_ = eng.ProcessEvent(.UpdateCandidates{ candidates: cands })
+	t.Equal(eng.Candidates().CurrentPage(), 0)
+	_ = eng.ProcessEvent(.NextCandidatePage)
+	t.Equal(eng.Candidates().CurrentPage(), 1)
+	// Selecting out-of-range offset on second page (only 2 items: 0, 1) must fail cleanly.
+	match eng.ProcessEvent(.SelectCandidate{ offsetInPage: 2 }) {
+		.Ok(_) => t.Fail("expected OutOfBounds on partial last page")
+		.Err(e) => t.Assert(e.kind.Eq(.OutOfBounds))
+	}
+	match eng.ProcessEvent(.SelectCandidate{ offsetInPage: 1 }) {
+		.Ok(.Committed{ text }) => t.Equal(text, "五")
+		_ => t.Fail("expected candidate '五' to commit")
+	}
+	// CommitSelectedCandidate when empty must return InvalidState.
+	match eng.CommitSelectedCandidate() {
+		.Ok(_) => t.Fail("expected InvalidState when candidates cleared")
+		.Err(e) => t.Assert(e.kind.Eq(.InvalidState))
+	}
+}
