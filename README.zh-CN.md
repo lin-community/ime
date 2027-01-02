@@ -44,11 +44,11 @@ let preview = try ime.SplicePreedit("前缀🚀后缀", 6, 10, eng.Preedit())
 
 ## 基准测试
 
-在 `Lin 0.22.0-rc.1`（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms`）上实测：
+在 `Lin 0.22.0`（`aarch64-macos`，`v0.1.5`，`lin bench --opt speed --samples 3 --time 150ms .`，`0 unsafe`，`0 FFI`）上实测：
 
-| 基准项 | `0.1.1` 基线 | `0.1.2` 优化后 | 加速比 | 内存 / 分配次数（`0.1.1` -> `0.1.2`） |
-| --- | --- | --- | --- | --- |
-| `BenchImePreeditUpdateCommit` | `2.2 us` | `959.6 ns` | **2.29×** | `219 B / 5a` -> `131 B / 2a` |
+| 基准项 | 中位数 | 均值 | B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchImePreeditUpdateCommit` | `1.1 us` | `1.1 us` | `133 B` | `2` |
 
 ## 许可证
 

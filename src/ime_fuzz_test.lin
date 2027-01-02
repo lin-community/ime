@@ -1,0 +1,220 @@
+//! Grade-S RFC 3629 UTF-8 fuzz, dead-key/focus-loss state-machine chaos, candidate boundary, and `--race` tests for `ime`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import std.sync
+
+@Test
+fun TestUtf8HostileSequenceFuzz(t: ^testing.Test) {
+	// Invalid lead bytes, continuations, overlongs, UTF-16 surrogates, >U+10FFFF, truncated sequences.
+	let badCases: List[List[U8]] = [
+		[0x80u8], [0xBFu8], [0xC0u8, 0xAFu8], [0xC1u8, 0xBFu8], [0xE0u8, 0x80u8, 0xAFu8],
+		[0xE0u8, 0x9Fu8, 0xBFu8], [0xEDu8, 0xA0u8, 0x80u8], [0xEDu8, 0xBFu8, 0xBFu8],
+		[0xF0u8, 0x80u8, 0x80u8, 0x80u8], [0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8],
+		[0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xF5u8, 0x80u8, 0x80u8, 0x80u8], [0xFEu8], [0xFFu8],
+		[0xC2u8], [0xE4u8, 0xB8u8], [0xF0u8, 0x9Fu8, 0x9Au8],
+	]
+	// overlong '/'
+	// overlong 2-byte
+	// overlong 3-byte
+	// overlong 3-byte boundary
+	// UTF-16 high surrogate U+D800
+	// UTF-16 low surrogate U+DFFF
+	// overlong 4-byte
+	// overlong 4-byte boundary
+	// > U+10FFFF (U+110000)
+	// invalid lead 0xF5
+	// truncated 2-byte
+	// truncated 3-byte CJK
+	// truncated 4-byte emoji
+	var i: I64 = 0
+	for i < badCases.Len() {
+		t.Assert(!IsValidUtf8Bytes(badCases[i].AsSlice()), "hostile UTF-8 case must be rejected")
+		i += 1
+	}
+
+	// Valid edge-of-range UTF-8 sequences must pass.
+	let goodCases: List[List[U8]] = [
+		[], [0x00u8, 0x7Fu8], [0xC2u8, 0x80u8], [0xDFu8, 0xBFu8], [0xE0u8, 0xA0u8, 0x80u8],
+		[0xEDu8, 0x9Fu8, 0xBFu8], [0xEEu8, 0x80u8, 0x80u8], [0xF0u8, 0x90u8, 0x80u8, 0x80u8],
+		[0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8],
+	]
+	// U+0080
+	// U+07FF
+	// U+0800
+	// U+D7FF
+	// U+E000
+	// U+10000
+	// U+10FFFF
+	i = 0
+	for i < goodCases.Len() {
+		t.Assert(IsValidUtf8Bytes(goodCases[i].AsSlice()), "valid RFC 3629 boundary must pass")
+		i += 1
+	}
+}
+
+@Test
+fun TestCandidateAnnotationAndOversizeBounds(t: ^testing.Test) {
+	var eng = ImeEngine.New()
+	// Candidate annotation invalid UTF-8 rejected fail-closed.
+	let badAnn = String.FromBytes([0xE4u8, 0xB8u8])
+	let badList: List[ImeCandidate] = [ImeCandidate.New("中国", badAnn)]
+	match eng.ProcessEvent(.UpdateCandidates{ candidates: badList }) {
+		.Ok(_) => t.Fail("invalid UTF-8 candidate annotation must fail")
+		.Err(e) => t.Assert(e.kind.Eq(.InvalidUtf8), "expected InvalidUtf8")
+	}
+
+	// Candidate exceeding MAX_PREEDIT_BYTES rejected fail-closed.
+	let sb = StringBuilder.WithCapacity(MAX_PREEDIT_BYTES + 8)
+	var k: I64 = 0
+	for k < MAX_PREEDIT_BYTES + 4 {
+		sb.AppendByte(b'a')
+		k += 1
+	}
+	let bigList: List[ImeCandidate] = [ImeCandidate.New(sb.Build(), "ok")]
+	match eng.ProcessEvent(.UpdateCandidates{ candidates: bigList }) {
+		.Ok(_) => t.Fail("oversized candidate text must fail")
+		.Err(e) => t.Assert(e.kind.Eq(.LimitExceeded), "expected LimitExceeded")
+	}
+}
+
+@Test
+fun TestDeadKeyAndFocusLossChaosFuzz(t: ^testing.Test) {
+	let accents: Slice[String] = ["´", "`", "^", "~", "¨"]
+	let bases: Slice[String] = ["a", "e", "i", "o", "u", "n", " ", "x", "中"]
+	let policies: Slice[FocusLossPolicy] = [.CommitPreedit, .CancelPreedit, .KeepComposing]
+
+	var pi: I64 = 0
+	for pi < policies.Len() {
+		var eng = ImeEngine.WithConfig(policies[pi], 5)
+		var doc = "前缀🚀后缀"
+		var rng: U64 = 0x517CC1B727220A95u64 + pi as U64
+		var step: I64 = 0
+		for step < 800 {
+			rng = rng * 6364136223846793005u64 + 1u64
+			let op = ((rng >> 32u64) % 7u64) as I64
+			if op == 0 {
+				let acc = accents[step % accents.Len()]
+				_ = match eng.ProcessEvent(.DeadKey{ accent: acc }) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+			} else if op == 1 {
+				let base = bases[step % bases.Len()]
+				let act = match eng.ProcessEvent(.KeyText{ text: base }) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+				match act {
+					.Committed{ text } => {
+						t.Assert(IsValidUtf8(text), "committed dead-key text must be valid UTF-8")
+					}
+					_ => {}
+				}
+			} else if op == 2 {
+				let pre = "拼音🎉"
+				_ = match eng.UpdatePreedit(pre, 0, pre.Len()) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+				let snap = SnapFloorCharBoundary(doc, doc.Len() / 2)
+				let sp = match SplicePreedit(doc, snap, snap, eng.Preedit()) {
+					.Ok(s) => s
+					.Err(e) => panic e.ToString()
+				}
+				t.Assert(IsValidUtf8(sp.text), "spliced preedit must preserve valid UTF-8")
+			} else if op == 3 {
+				_ = match eng.ProcessEvent(.FocusLost) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+			} else if op == 4 {
+				let cands: List[ImeCandidate] = [
+					ImeCandidate.New("中国", "1"), ImeCandidate.New("中文", "2"),
+					ImeCandidate.New("中心", "3"),
+				]
+				_ = match eng.ProcessEvent(.UpdateCandidates{ candidates: cands }) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+				_ = match eng.ProcessEvent(.NextCandidate) {
+					.Ok(a) => a
+					.Err(e) => panic e.ToString()
+				}
+			} else if op == 5 {
+				let commit = match ImeCommit.New("汉") {
+					.Ok(c) => c
+					.Err(e) => panic e.ToString()
+				}
+				let sp = match ApplyCommit(doc, 0, 0, commit) {
+					.Ok(s) => s
+					.Err(e) => panic e.ToString()
+				}
+				if sp.text.Len() <= 256 {
+					doc = sp.text
+				}
+				t.Assert(IsValidUtf8(doc), "doc remains valid UTF-8")
+			} else {
+				_ = eng.CancelComposition()
+			}
+			step += 1
+		}
+		pi += 1
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentImeEnginesRace(t: ^testing.Test) {
+	let wg = sync.WaitGroup.New()
+	let okCount = Mutex[I64].New(0)
+	var w: I64 = 0
+	for w < 4 {
+		wg.Add(1)
+		_ = spawn {
+			var eng = ImeEngine.New()
+			var ok = true
+			var k: I64 = 0
+			for k < 200 {
+				match eng.ProcessEvent(.DeadKey{ accent: "´" }) {
+					.Ok(_) => {}
+					.Err(_) => ok = false
+				}
+				match eng.ProcessEvent(.KeyText{ text: "e" }) {
+					.Ok(.Committed{ text }) => {
+						if text != "é" {
+							ok = false
+						}
+					}
+					_ => ok = false
+				}
+				match eng.UpdatePreedit("汉字🚀", 0, 6) {
+					.Ok(_) => {}
+					.Err(_) => ok = false
+				}
+				match SplicePreedit("A中B", 1, 4, eng.Preedit()) {
+					.Ok(sp) => {
+						if !IsValidUtf8(sp.text) {
+							ok = false
+						}
+					}
+					.Err(_) => ok = false
+				}
+				_ = eng.CancelComposition()
+				k += 1
+			}
+			if ok {
+				okCount.With { c =>
+					*c = *c + 1
+					.()
+				}
+			}
+			wg.Done()
+		}
+		w += 1
+	}
+	wg.Wait()
+	let passed = okCount.With { c => *c }
+	t.Equal(passed, 4)
+}

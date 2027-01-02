@@ -184,8 +184,11 @@ def ImeCandidateState {
 		}
 		var i: I64 = 0
 		for i < items.Len() {
-			if !IsValidUtf8(items[i].text) {
-				return .Err(ImeError.New(.InvalidUtf8, "candidate text is not valid UTF-8"))
+			if items[i].text.Len() > MAX_PREEDIT_BYTES || items[i].annotation.Len() > MAX_PREEDIT_BYTES {
+				return .Err(ImeError.New(.LimitExceeded, "candidate text or annotation exceeds maximum allowed byte length"))
+			}
+			if !IsValidUtf8(items[i].text) || !IsValidUtf8(items[i].annotation) {
+				return .Err(ImeError.New(.InvalidUtf8, "candidate text or annotation is not valid UTF-8"))
 			}
 			i += 1
 		}
