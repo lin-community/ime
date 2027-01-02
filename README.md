@@ -8,10 +8,10 @@ Zero-dependency pure-Lin IME (Input Method Editor) composition core for desktop,
 
 ```toml
 [dependencies]
-"lin-community/ime" = ">=0.1.2"
+"lin-community/ime" = ">=0.1.4"
 ```
 
-Requires Lin `>=0.22.0-rc.1`.
+Requires Lin `>=0.22.0`.
 
 ## Features
 

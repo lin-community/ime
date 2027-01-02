@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-"lin-community/ime" = ">=0.1.2"
+"lin-community/ime" = ">=0.1.4"
 ```
 
-需要 Lin `>=0.22.0-rc.1`。
+需要 Lin `>=0.22.0`。
 
 ## 核心特性
 
